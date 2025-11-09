@@ -1,0 +1,35 @@
+﻿<Project>
+  <PropertyGroup>
+    <!-- Source Code Specific Configuration -->
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+    
+    <!-- Source projects specific settings -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+    
+    <!-- Source Generation -->
+    <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
+    <CompilerGeneratedFilesOutputPath>$(BaseIntermediateOutputPath)Generated</CompilerGeneratedFilesOutputPath>
+  </PropertyGroup>
+
+  <!-- Source Generator Projects -->
+  <ItemGroup Condition="$(MSBuildProjectName.EndsWith('.SourceGenerator'))">
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" Version="3.3.4" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!-- Native Interop Projects -->
+  <ItemGroup Condition="$(MSBuildProjectName.Contains('Native'))">
+    <PackageReference Include="System.Runtime.InteropServices" Version="4.3.0" />
+  </ItemGroup>
+
+  <!-- Include Native Libraries -->
+  <ItemGroup Condition="$(MSBuildProjectName.Contains('Native'))">
+    <None Include="$(SharpQLiteNativePath)\runtimes\**\*">
+      <Pack>true</Pack>
+      <PackagePath>runtimes\%(RecursiveDir)</PackagePath>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+</Project>

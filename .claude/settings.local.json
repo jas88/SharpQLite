@@ -1,0 +1,32 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__MCPsharp__project_open",
+      "mcp__MCPsharp__file_list",
+      "mcp__MCPsharp__project_info",
+      "mcp__MCPsharp__file_read",
+      "mcp__MCPsharp__file_write",
+      "Bash(chmod:*)",
+      "Bash(dotnet build:*)",
+      "mcp__MCPsharp__file_edit",
+      "Bash(dotnet:*)",
+      "Bash(xargs:*)",
+      "mcp__MCPsharp__find_symbol",
+      "Bash(find:*)",
+      "Bash(awk:*)",
+      "mcp__microsoft-learn__microsoft_code_sample_search",
+      "mcp__microsoft-learn__microsoft_docs_search",
+      "Bash(tee:*)",
+      "mcp__code-index__search_code_advanced",
+      "mcp__code-index__set_project_path",
+      "mcp__MCPsharp__parse_project",
+      "mcp__MCPsharp__analyze_file",
+      "mcp__MCPsharp__bulk_replace"
+    ]
+  },
+  "enabledMcpjsonServers": [
+    "github",
+    "playwright",
+    "code-index"
+  ]
+}

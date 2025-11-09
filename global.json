@@ -1,0 +1,26 @@
+﻿{
+  "sdk": {
+    "version": "9.0.306",
+    "rollForward": "latestFeature",
+    "allowPrerelease": false
+  },
+  "msbuild-sdks": {
+    "Microsoft.NET.Sdk": "8.0.100",
+    "Microsoft.NET.Sdk.WindowsDesktop": "8.0.100"
+  },
+  "build": {
+    "parallel": true,
+    "maxCpuCount": 0,
+    "incremental": true
+  },
+  "test": {
+    "parallel": true,
+    "maxCpuCount": 0
+  },
+  "pack": {
+    "parallel": true,
+    "symbols": true,
+    "includeSymbols": true,
+    "includeSource": true
+  }
+}

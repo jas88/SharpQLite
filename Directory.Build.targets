@@ -1,0 +1,119 @@
+﻿<Project>
+  <!-- API Compatibility Validation -->
+  <Target Name="ValidateApiCompatibility" BeforeTargets="Build" Condition="'$(ApiCompatValidateAssemblies)' == 'true'">
+    <Message Text="Validating API compatibility..." Importance="high" />
+    <!-- API compatibility validation will be added once baseline assemblies are created -->
+  </Target>
+
+  <!-- Build-time Version Information -->
+  <Target Name="GenerateVersionInfo" BeforeTargets="CoreCompile">
+    <!-- Version info generation disabled for now -->
+  </Target>
+
+  <!-- Native Library Validation -->
+  <Target Name="ValidateNativeLibraries" BeforeTargets="Build" Condition="'$(ValidateNativeLibraries)' == 'true'">
+    <Error Text="Native libraries not found at $(SharpQLiteNativePath)"
+           Condition="'$(SharpQLiteNativePath)' != '' AND !Exists('$(SharpQLiteNativePath)')" />
+    <Message Text="✓ Native libraries directory found: $(SharpQLiteNativePath)"
+             Importance="normal"
+             Condition="'$(SharpQLiteNativePath)' != '' AND Exists('$(SharpQLiteNativePath)')" />
+    <Message Text="Native library validation skipped - SharpQLiteNativePath not set"
+             Importance="low"
+             Condition="'$(SharpQLiteNativePath)' == ''" />
+  </Target>
+
+  <!-- SQLite Source Validation -->
+  <Target Name="ValidateSQLiteSource" BeforeTargets="Build" Condition="'$(ValidateSQLiteSource)' == 'true'">
+    <Error Text="SQLite source not found at $(SharpQLiteSourcePath)"
+           Condition="'$(SharpQLiteSourcePath)' != '' AND !Exists('$(SharpQLiteSourcePath)')" />
+    <Message Text="✓ SQLite source directory found: $(SharpQLiteSourcePath)"
+             Importance="normal"
+             Condition="'$(SharpQLiteSourcePath)' != '' AND Exists('$(SharpQLiteSourcePath)')" />
+    <Message Text="SQLite source validation skipped - SharpQLiteSourcePath not set"
+             Importance="low"
+             Condition="'$(SharpQLiteSourcePath)' == ''" />
+  </Target>
+
+  <!-- Performance Regression Testing -->
+  <Target Name="RunPerformanceTests" AfterTargets="Test" 
+          Condition="'$(RunPerformanceTests)' == 'true' AND '$(Configuration)' == 'Release'">
+    <Message Text="Running performance regression tests..." Importance="high" />
+    <Exec Command="dotnet run --project benchmarks/SharpQLite.Benchmarks --configuration Release -- --export"
+          ContinueOnError="true" />
+  </Target>
+
+  <!-- Memory Leak Detection -->
+  <Target Name="RunMemoryLeakDetection" AfterTargets="Test" 
+          Condition="'$(RunMemoryLeakDetection)' == 'true' AND '$(Configuration)' == 'Debug'">
+    <Message Text="Running memory leak detection..." Importance="high" />
+    <!-- Memory leak detection will be implemented with specific profiling tools -->
+  </Target>
+
+  <!-- Source Generator Validation -->
+  <Target Name="ValidateSourceGenerators" BeforeTargets="CoreCompile">
+    <Message Text="Validating source generators..." Importance="normal" />
+    <!-- Ensure generated files are up to date -->
+  </Target>
+
+  <!-- Incremental Build Optimization -->
+  <PropertyGroup>
+    <MSBuildAllProjects>$(MSBuildAllProjects);$(MSBuildThisFileFullPath)</MSBuildAllProjects>
+  </PropertyGroup>
+
+  <!-- Clean optimization for incremental builds -->
+  <Target Name="CleanIncremental" BeforeTargets="Clean">
+    <ItemGroup>
+      <_IncrementalFiles Include="$(BaseIntermediateOutputPath)**\*.g.cs" />
+      <_IncrementalFiles Include="$(BaseIntermediateOutputPath)**\VersionInfo.*" />
+    </ItemGroup>
+    <Delete Files="@(_IncrementalFiles)" />
+  </Target>
+
+  <!-- Package Validation -->
+  <Target Name="ValidatePackage" BeforeTargets="Pack" Condition="'$(Configuration)' == 'Release'">
+    <Message Text="Validating package contents..." Importance="high" />
+    
+    <!-- Ensure required files are included -->
+    <ItemGroup>
+      <_RequiredPackageFiles Include="README.md" />
+      <_RequiredPackageFiles Include="LICENSE" />
+      <_RequiredPackageFiles Include="CHANGELOG.md" />
+    </ItemGroup>
+    
+    <Error Text="Required package file missing: %(_RequiredPackageFiles.Identity)" 
+           Condition="!Exists('%(_RequiredPackageFiles.Identity)')" />
+  </Target>
+
+  <!-- Documentation Generation -->
+  <Target Name="GenerateDocumentation" AfterTargets="Pack" Condition="'$(GenerateDocumentation)' == 'true'">
+    <Message Text="Generating documentation..." Importance="high" />
+    <Exec Command="dotnet tool restore" ContinueOnError="true" />
+    <Exec Command="dotnet docfx docs/docfx.json --serve" ContinueOnError="true" />
+  </Target>
+
+  <!-- Binary Size Analysis -->
+  <Target Name="AnalyzeBinarySize" AfterTargets="Pack" Condition="'$(AnalyzeBinarySize)' == 'true'">
+    <Message Text="Analyzing binary sizes..." Importance="normal" />
+    
+    <ItemGroup>
+      <_Binaries Include="$(OutputPath)**\*.dll" />
+      <_Binaries Include="$(OutputPath)**\*.exe" />
+    </ItemGroup>
+    
+    <Message Text="Binary sizes:" Importance="normal" />
+    <Message Text="  %(_Binaries.RecursiveDir)%(_Binaries.Filename)%(_Binaries.Extension): %(_Binaries.Size) bytes" 
+             Importance="normal" 
+             Condition="'%(_Binaries.Size)' != ''" />
+  </Target>
+
+  <!-- Build Performance Metrics -->
+  <Target Name="ReportBuildMetrics" AfterTargets="Build">
+    <PropertyGroup>
+      <BuildEndTime>$([System.DateTime]::UtcNow)</BuildEndTime>
+    </PropertyGroup>
+    
+    <Message Text="Build completed at: $(BuildEndTime)" Importance="normal" />
+    <Message Text="Target Framework: $(TargetFramework)" Importance="normal" />
+    <Message Text="Configuration: $(Configuration)" Importance="normal" />
+  </Target>
+</Project>

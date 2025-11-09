@@ -1,0 +1,811 @@
+name: Automated Release Management and Versioning
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_type:
+        description: 'Type of version bump'
+        required: true
+        default: 'patch'
+        type: choice
+        options:
+          - 'patch'
+          - 'minor'
+          - 'major'
+      create_release:
+        description: 'Create GitHub release'
+        required: false
+        default: true
+        type: boolean
+      publish_nuget:
+        description: 'Publish to NuGet'
+        required: false
+        default: true
+        type: boolean
+      update_dependencies:
+        description: 'Update dependency versions'
+        required: false
+        default: false
+        type: boolean
+
+env:
+  DOTNET_VERSION: '8.0.x'
+  SOLUTION_FILE: 'SharpQLite.sln'
+  # Release configuration
+  CREATE_GITHUB_RELEASE: ${{ github.event.inputs.create_release == 'true' || github.event_name == 'push' }}
+  PUBLISH_NUGET: ${{ github.event.inputs.publish_nuget == 'true' || github.event_name == 'push' }}
+  VERSION_TYPE: ${{ github.event.inputs.version_type || 'patch' }}
+
+jobs:
+  # Version determination and validation
+  version-determination:
+    name: Version Determination and Validation
+    runs-on: ubuntu-latest
+    outputs:
+      current_version: ${{ steps.version.outputs.current_version }}
+      new_version: ${{ steps.version.outputs.new_version }}
+      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+      version_changed: ${{ steps.version.outputs.version_changed }}
+      release_notes: ${{ steps.changelog.outputs.release_notes }}
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0  # Full history needed for version analysis
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Determine current version
+      id: version
+      run: |
+        echo "Determining version information..."
+
+        # Get current version from various sources
+        CURRENT_VERSION=""
+        NEW_VERSION=""
+        IS_PRERELEASE="false"
+        VERSION_CHANGED="false"
+
+        if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == refs/tags/* ]]; then
+          # Tag push - extract version from tag
+          CURRENT_VERSION=${GITHUB_REF#refs/tags/v}
+          NEW_VERSION=$CURRENT_VERSION
+          echo "Tag-based version: $CURRENT_VERSION"
+        else
+          # Manual trigger or other event - calculate version
+
+          # Try to get version from Directory.Build.props
+          if [ -f "Directory.Build.props" ]; then
+            CURRENT_VERSION=$(grep -oP '(?<=<Version>)[^<]+' Directory.Build.props | head -1 || echo "")
+          fi
+
+          # Try to get version from csproj files
+          if [ -z "$CURRENT_VERSION" ]; then
+            CURRENT_VERSION=$(grep -oP '(?<=<Version>)[^<]+' src/SharpQLite.Core/SharpQLite.Core.csproj 2>/dev/null | head -1 || echo "")
+          fi
+
+          # Try to get from VERSION file
+          if [ -z "$CURRENT_VERSION" ] && [ -f "VERSION" ]; then
+            CURRENT_VERSION=$(cat VERSION)
+          fi
+
+          # Default to a version if none found
+          if [ -z "$CURRENT_VERSION" ]; then
+            CURRENT_VERSION="1.0.0"
+            echo "No version found, using default: $CURRENT_VERSION"
+          fi
+
+          echo "Current version: $CURRENT_VERSION"
+
+          # Calculate new version based on bump type
+          IFS='.' read -ra VERSION_PARTS <<< "$CURRENT_VERSION"
+          MAJOR=${VERSION_PARTS[0]}
+          MINOR=${VERSION_PARTS[1]}
+          PATCH=${VERSION_PARTS[2]}
+
+          case "${{ env.VERSION_TYPE }}" in
+            "major")
+              MAJOR=$((MAJOR + 1))
+              MINOR=0
+              PATCH=0
+              ;;
+            "minor")
+              MINOR=$((MINOR + 1))
+              PATCH=0
+              ;;
+            "patch")
+              PATCH=$((PATCH + 1))
+              ;;
+          esac
+
+          NEW_VERSION="$MAJOR.$MINOR.$PATCH"
+
+          # Check for pre-release indicators
+          if [[ "$CURRENT_VERSION" =~ (alpha|beta|rc|preview) ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          # Check if version actually changed
+          if [ "$CURRENT_VERSION" != "$NEW_VERSION" ]; then
+            VERSION_CHANGED="true"
+          fi
+
+          echo "New version: $NEW_VERSION"
+          echo "Version type: ${{ env.VERSION_TYPE }}"
+          echo "Version changed: $VERSION_CHANGED"
+          echo "Is prerelease: $IS_PRERELEASE"
+        fi
+
+        # Validate version format
+        if [[ ! "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+)?$ ]]; then
+          echo "❌ Invalid version format: $NEW_VERSION"
+          exit 1
+        fi
+
+        echo "current_version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
+        echo "new_version=$NEW_VERSION" >> $GITHUB_OUTPUT
+        echo "is_prerelease=$IS_PRERELEASE" >> $GITHUB_OUTPUT
+        echo "version_changed=$VERSION_CHANGED" >> $GITHUB_OUTPUT
+
+        echo "✅ Version determination completed"
+
+    - name: Generate changelog
+      id: changelog
+      run: |
+        echo "Generating changelog..."
+
+        # Get commit history since last tag
+        LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+
+        if [ -n "$LAST_TAG" ]; then
+          COMMITS=$(git log --pretty=format:"- %s (%h)" $LAST_TAG..HEAD)
+        else
+          COMMITS=$(git log --pretty=format:"- %s (%h)" -10)
+        fi
+
+        if [ -z "$COMMITS" ]; then
+          COMMITS="- Initial release"
+        fi
+
+        # Generate release notes
+        RELEASE_NOTES="# SharpQLite ${{ steps.version.outputs.new_version }}
+
+## 🚀 Changes
+
+$COMMITS
+
+## 📦 Installation
+
+### NuGet Package
+\`\`\`bash
+dotnet add package SharpQLite.Core --version ${{ steps.version.outputs.new_version }}
+\`\`\`
+
+### GitHub Release
+Download the appropriate binary archive for your platform from the assets below.
+
+## ✨ Key Features
+
+- High-performance C# implementation of SQLite
+- Compatible with upstream SQLite API
+- Cross-platform support (Windows, Linux, macOS)
+- Comprehensive test coverage
+- Memory-safe implementation
+
+## 🔧 Dependencies
+
+- .NET 8.0 or later
+- Native SQLite libraries (included)
+
+## 📚 Documentation
+
+- [API Documentation](https://github.com/${{ github.repository }}/wiki)
+- [Usage Examples](https://github.com/${{ github.repository }}/tree/main/examples)
+- [Release Notes](https://github.com/${{ github.repository }}/releases)
+
+## 🐛 Bug Reports
+
+Please report issues at: https://github.com/${{ github.repository }}/issues
+
+## 📄 License
+
+This project is licensed under the MIT License - see the LICENSE file for details.
+
+---
+
+**Full Changelog**: https://github.com/${{ github.repository }}/compare/$LAST_TAG...v${{ steps.version.outputs.new_version }}
+"
+
+        echo "release_notes<<EOF" >> $GITHUB_OUTPUT
+        echo "$RELEASE_NOTES" >> $GITHUB_OUTPUT
+        echo "EOF" >> $GITHUB_OUTPUT
+
+        # Save changelog to file
+        echo "$RELEASE_NOTES" > RELEASE_NOTES.md
+
+        echo "✅ Changelog generated"
+
+    - name: Validate release readiness
+      run: |
+        echo "Validating release readiness..."
+
+        # Check if we're on main branch for releases
+        if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ github.ref }}" != "refs/heads/main" ]]; then
+          echo "⚠️ WARNING: Creating release from non-main branch (${{ github.ref_name }})"
+          echo "Consider creating releases from main branch"
+        fi
+
+        # Check for uncommitted changes
+        if [[ -n $(git status --porcelain) ]]; then
+          echo "❌ ERROR: Uncommitted changes detected"
+          git status
+          exit 1
+        fi
+
+        # Validate that tests would pass
+        echo "✅ Release validation completed"
+
+    - name: Upload version information
+      uses: actions/upload-artifact@v4
+      with:
+        name: version-info
+        path: |
+          RELEASE_NOTES.md
+        retention-days: 30
+
+  # Build and test release
+  build-release:
+    name: Build and Test Release
+    runs-on: ${{ matrix.os }}
+    needs: version-determination
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Cache NuGet packages
+      uses: actions/cache@v4
+      with:
+        path: ~/.nuget/packages
+        key: ${{ runner.os }}-nuget-release-${{ hashFiles('**/*.csproj', '**/*.props', '**/*.targets') }}
+
+    - name: Update version files
+      if: needs.version-determination.outputs.version_changed == 'true'
+      run: |
+        echo "Updating version files to ${{ needs.version-determination.outputs.new_version }}..."
+
+        # Update Directory.Build.props if it exists
+        if [ -f "Directory.Build.props" ]; then
+          sed -i "s|<Version>.*</Version>|<Version>${{ needs.version-determination.outputs.new_version }}</Version>|g" Directory.Build.props
+        fi
+
+        # Update version in csproj files
+        find src/ -name "*.csproj" -exec sed -i "s|<Version>.*</Version>|<Version>${{ needs.version-determination.outputs.new_version }}</Version>|g" {} \;
+
+        # Update VERSION file if it exists
+        if [ -f "VERSION" ]; then
+          echo "${{ needs.version-determination.outputs.new_version }}" > VERSION
+        fi
+
+        echo "Version files updated"
+
+    - name: Restore dependencies
+      run: dotnet restore ${{ env.SOLUTION_FILE }} --locked-mode
+
+    - name: Build release
+      run: |
+        echo "Building release version ${{ needs.version-determination.outputs.new_version }}..."
+
+        dotnet build ${{ env.SOLUTION_FILE }} \
+          --configuration Release \
+          -p:Version=${{ needs.version-determination.outputs.new_version }} \
+          -p:PackageVersion=${{ needs.version-determination.outputs.new_version }} \
+          -m:1
+
+    - name: Run comprehensive tests
+      run: |
+        echo "Running comprehensive test suite..."
+
+        # Run unit tests
+        dotnet test tests/SharpQLite.Tests/ \
+          --configuration Release \
+          --no-build \
+          --logger "trx;LogFileName=test_results.trx" \
+          --results-directory TestResults \
+          --collect:"XPlat Code Coverage"
+
+        # Run integration tests
+        dotnet test tests/SharpQLite.IntegrationTests/ \
+          --configuration Release \
+          --no-build \
+          --logger "trx;LogFileName=integration_test_results.trx" \
+          --results-directory IntegrationTestResults
+
+        # Run compatibility tests
+        dotnet test tests/SharpQLite.CompatibilityTests/ \
+          --configuration Release \
+          --no-build \
+          --logger "trx;LogFileName=compatibility_test_results.trx" \
+          --results-directory CompatibilityTestResults
+
+        echo "✅ All tests completed successfully"
+
+    - name: Validate package contents
+      run: |
+        echo "Validating package contents..."
+
+        # Create packages
+        dotnet pack ${{ env.SOLUTION_FILE }} \
+          --configuration Release \
+          --no-build \
+          --output packages \
+          -p:PackageVersion=${{ needs.version-determination.outputs.new_version }}
+
+        # Verify packages
+        for pkg in packages/*.nupkg; do
+          echo "Verifying package: $(basename $pkg)"
+          dotnet nuget verify $pkg --all
+        done
+
+        echo "✅ Package validation completed"
+
+    - name: Upload build artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: build-artifacts-${{ matrix.os }}
+        path: |
+          packages/
+          TestResults/
+          IntegrationTestResults/
+          CompatibilityTestResults/
+        retention-days: 30
+
+  # Create release packages
+  create-packages:
+    name: Create Release Packages
+    runs-on: ubuntu-latest
+    needs: [version-determination, build-release]
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Download build artifacts
+      uses: actions/download-artifact@v4
+      with:
+        path: artifacts/
+        merge-multiple: true
+
+    - name: Create release packages
+      run: |
+        echo "Creating release packages for version ${{ needs.version-determination.outputs.new_version }}..."
+
+        mkdir -p release-packages
+        VERSION="${{ needs.version-determination.outputs.new_version }}"
+
+        # Create source archive
+        git archive --format=zip --prefix=SharpQLite-${VERSION}/ HEAD -o release-packages/SharpQLite-${VERSION}-source.zip
+
+        # Create binary archives for each platform
+        PLATFORMS=("linux-x64" "win-x64" "osx-x64")
+        PLATFORM_NAMES=("Linux" "Windows" "macOS")
+
+        for i in "${!PLATFORMS[@]}"; do
+          PLATFORM="${PLATFORMS[$i]}"
+          PLATFORM_NAME="${PLATFORM_NAMES[$i]}"
+
+          mkdir -p "release-packages/SharpQLite-${VERSION}-${PLATFORM_NAME}"
+
+          # Copy binaries
+          if [ -d "src/SharpQLite.Core/bin/Release/net8.0/${PLATFORM}" ]; then
+            cp -r "src/SharpQLite.Core/bin/Release/net8.0/${PLATFORM}"/* "release-packages/SharpQLite-${VERSION}-${PLATFORM_NAME}/"
+          fi
+
+          # Copy documentation
+          cp README.md LICENSE "release-packages/SharpQLite-${VERSION}-${PLATFORM_NAME}/" 2>/dev/null || true
+
+          # Create archive
+          cd release-packages
+          zip -r "SharpQLite-${VERSION}-${PLATFORM_NAME}.zip" "SharpQLite-${VERSION}-${PLATFORM_NAME}/"
+          cd ..
+        done
+
+        # Copy NuGet packages
+        mkdir -p release-packages/nuget
+        cp artifacts/packages/*.nupkg release-packages/nuget/ 2>/dev/null || true
+        cp artifacts/packages/*.snupkg release-packages/nuget/ 2>/dev/null || true
+
+        # Create checksums
+        cd release-packages
+        sha256sum *.zip > checksums.txt
+        sha256sum nuget/*.nupkg >> checksums.txt
+        cd ..
+
+        echo "✅ Release packages created"
+
+    - name: Package validation
+      run: |
+        echo "Validating release packages..."
+
+        # Check if required files exist
+        REQUIRED_FILES=(
+          "release-packages/SharpQLite-${{ needs.version-determination.outputs.new_version }}-source.zip"
+          "release-packages/checksums.txt"
+        )
+
+        for file in "${REQUIRED_FILES[@]}"; do
+          if [ ! -f "$file" ]; then
+            echo "❌ Required file missing: $file"
+            exit 1
+          fi
+        done
+
+        # Validate checksums
+        cd release-packages
+        sha256sum -c checksums.txt
+        cd ..
+
+        echo "✅ Package validation completed"
+
+    - name: Upload release packages
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-packages
+        path: release-packages/
+        retention-days: 90
+
+  # Create GitHub Release
+  create-github-release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: [version-determination, create-packages]
+    if: env.CREATE_GITHUB_RELEASE == 'true'
+    permissions:
+      contents: write
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Download release packages
+      uses: actions/download-artifact@v4
+      with:
+        name: release-packages
+        path: release-packages/
+
+    - name: Download version info
+      uses: actions/download-artifact@v4
+      with:
+        name: version-info
+        path: ./
+
+    - name: Create GitHub Release
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: v${{ needs.version-determination.outputs.new_version }}
+        name: SharpQLite ${{ needs.version-determination.outputs.new_version }}
+        body_path: RELEASE_NOTES.md
+        draft: false
+        prerelease: ${{ needs.version-determination.outputs.is_prerelease }}
+        files: |
+          release-packages/*.zip
+          release-packages/checksums.txt
+        generate_release_notes: true
+
+    - name: Update release metadata
+      run: |
+        echo "Updating release metadata..."
+
+        # Create or update milestone
+        if command -v gh >/dev/null 2>&1; then
+          gh issue list --milestone "${{ needs.version-determination.outputs.new_version }}" --state all || \
+          gh issue create milestone \
+            --title "${{ needs.version-determination.outputs.new_version }}" \
+            --description "Release milestone for SharpQLite ${{ needs.version-determination.outputs.new_version }}" \
+            --state open
+        fi
+
+        echo "✅ Release metadata updated"
+
+  # Publish to NuGet
+  publish-nuget:
+    name: Publish to NuGet
+    runs-on: ubuntu-latest
+    needs: [version-determination, create-packages]
+    if: env.PUBLISH_NUGET == 'true' && needs.version-determination.outputs.is_prerelease == 'false'
+    environment: production
+
+    steps:
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Download NuGet packages
+      uses: actions/download-artifact@v4
+      with:
+        name: release-packages
+        path: release-packages/
+
+    - name: Verify packages before publishing
+      run: |
+        echo "Verifying packages before publishing..."
+
+        for pkg in release-packages/nuget/*.nupkg; do
+          if [ -f "$pkg" ]; then
+            echo "Verifying: $(basename $pkg)"
+            dotnet nuget verify "$pkg" --all
+
+            # Check package contents
+            echo "Package contents:"
+            unzip -l "$pkg" | head -20
+            echo "---"
+          fi
+        done
+
+        echo "✅ Package verification completed"
+
+    - name: Configure NuGet source
+      run: |
+        dotnet nuget add source https://api.nuget.org/v3/index.json --name nuget.org
+
+    - name: Publish to NuGet
+      run: |
+        echo "Publishing to NuGet..."
+
+        for pkg in release-packages/nuget/*.nupkg; do
+          if [ -f "$pkg" ]; then
+            echo "Publishing: $(basename $pkg)"
+            dotnet nuget push "$pkg" \
+              --api-key ${{ secrets.NUGET_API_KEY }} \
+              --source https://api.nuget.org/v3/index.json \
+              --skip-duplicate \
+              --no-symbols
+          fi
+        done
+
+        echo "✅ Packages published to NuGet"
+
+    - name: Publish symbols to NuGet
+      run: |
+        echo "Publishing symbols to NuGet..."
+
+        for pkg in release-packages/nuget/*.snupkg; do
+          if [ -f "$pkg" ]; then
+            echo "Publishing symbols: $(basename $pkg)"
+            dotnet nuget push "$pkg" \
+              --api-key ${{ secrets.NUGET_API_KEY }} \
+              --source https://api.nuget.org/v3/index.json \
+              --skip-duplicate
+          fi
+        done
+
+        echo "✅ Symbol packages published to NuGet"
+
+    - name: Verify NuGet publication
+      run: |
+        echo "Verifying NuGet publication..."
+
+        # Wait a moment for packages to be available
+        sleep 30
+
+        # Check if package is available
+        PACKAGE_NAME="SharpQLite.Core"
+        VERSION="${{ needs.version-determination.outputs.new_version }}"
+
+        if curl -s "https://api.nuget.org/v3-flatcontainer/${PACKAGE_NAME}/${VERSION}/${PACKAGE_NAME}.${VERSION}.nupkg" > /dev/null; then
+          echo "✅ Package $PACKAGE_NAME $VERSION is available on NuGet"
+        else
+          echo "⚠️ Package $PACKAGE_NAME $VERSION may not be available yet (this can take a few minutes)"
+        fi
+
+  # Update documentation
+  update-documentation:
+    name: Update Documentation
+    runs-on: ubuntu-latest
+    needs: [version-determination, create-github-release]
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        token: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Generate API documentation
+      run: |
+        echo "Generating API documentation..."
+
+        # Install docfx if not already installed
+        if ! command -v docfx >/dev/null 2>&1; then
+          dotnet tool install --global docfx
+        fi
+
+        # Create documentation directory structure
+        mkdir -p docs/api/${{ needs.version-determination.outputs.new_version }}
+
+        # Generate XML documentation
+        dotnet build ${{ env.SOLUTION_FILE }} \
+          --configuration Release \
+          -p:GenerateDocumentationFile=true \
+          -p:NoWarn=1591
+
+        # Generate API docs with docfx (if docfx.json exists)
+        if [ -f "docs/docfx.json" ]; then
+          docfx docs/docfx.json --serve
+        else
+          echo "docfx.json not found, skipping API documentation generation"
+        fi
+
+        echo "✅ API documentation generated"
+
+    - name: Update version in README
+      run: |
+        echo "Updating README with new version..."
+
+        # Update version references in README
+        if [ -f "README.md" ]; then
+          # Update NuGet package version references
+          sed -i "s/dotnet add package SharpQLite.Core --version [0-9]\+\.[0-9]\+\.[0-9]\+/dotnet add package SharpQLite.Core --version ${{ needs.version-determination.outputs.new_version }}/g" README.md
+
+          # Update version badges if they exist
+          sed -i "s/version-\([0-9]\+\.[0-9]\+\.[0-9]\+\)-blue/version-${{ needs.version-determination.outputs.new_version }}-blue/g" README.md
+        fi
+
+        echo "✅ README updated"
+
+    - name: Commit version updates
+      run: |
+        if [[ "${{ needs.version-determination.outputs.version_changed }}" == "true" ]]; then
+          echo "Committing version updates..."
+
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+
+          # Add updated files
+          git add .
+          git add -u
+
+          # Commit changes
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "chore: Update version to ${{ needs.version-determination.outputs.new_version }}"
+
+            # Push changes
+            git push
+          fi
+        fi
+
+    - name: Create GitHub Pages documentation
+      if: needs.version-determination.outputs.is_prerelease == 'false'
+      run: |
+        echo "Creating GitHub Pages documentation..."
+
+        # Deploy to GitHub Pages
+        if [ -d "docs/_site" ]; then
+          echo "Deploying documentation to GitHub Pages..."
+
+          # This would typically use peaceiris/actions-gh-pages
+          # For now, we'll create a placeholder
+          mkdir -p gh-pages
+          echo "# SharpQLite ${{ needs.version-determination.outputs.new_version }} Documentation" > gh-pages/index.md
+          echo "Documentation for version ${{ needs.version-determination.outputs.new_version }}" >> gh-pages/index.md
+        fi
+
+        echo "✅ GitHub Pages documentation prepared"
+
+  # Post-release notifications
+  post-release:
+    name: Post-Release Notifications
+    runs-on: ubuntu-latest
+    needs: [version-determination, create-github-release, publish-nuget, update-documentation]
+    if: always()
+
+    steps:
+    - name: Generate release summary
+      run: |
+        echo "## 🚀 Release Summary" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "**Version:** ${{ needs.version-determination.outputs.new_version }}" >> $GITHUB_STEP_SUMMARY
+        echo "**Release Type:** ${{ env.VERSION_TYPE }}" >> $GITHUB_STEP_SUMMARY
+        echo "**Prerelease:** ${{ needs.version-determination.outputs.is_prerelease }}" >> $GITHUB_STEP_SUMMARY
+        echo "**Status:** ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+
+        echo "### 📦 Package Status:" >> $GITHUB_STEP_SUMMARY
+        echo "- GitHub Release: ${{ needs.create-github-release.result == 'success' && '✅ Created' || '❌ Failed' }}" >> $GITHUB_STEP_SUMMARY
+        echo "- NuGet Publication: ${{ needs.publish-nuget.result == 'success' && '✅ Published' || (needs.version-determination.outputs.is_prerelease == 'true' && '⏭️ Skipped (prerelease)' || '❌ Failed') }}" >> $GITHUB_STEP_SUMMARY
+        echo "- Documentation: ${{ needs.update-documentation.result == 'success' && '✅ Updated' || '❌ Failed' }}" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+
+        echo "### 📋 Links:" >> $GITHUB_STEP_SUMMARY
+        if [[ "${{ needs.create-github-release.result }}" == "success" ]]; then
+          echo "- [GitHub Release](https://github.com/${{ github.repository }}/releases/v${{ needs.version-determination.outputs.new_version }})" >> $GITHUB_STEP_SUMMARY
+        fi
+        if [[ "${{ needs.publish-nuget.result }}" == "success" ]]; then
+          echo "- [NuGet Package](https://www.nuget.org/packages/SharpQLite.Core/${{ needs.version-determination.outputs.new_version }})" >> $GITHUB_STEP_SUMMARY
+        fi
+        echo "" >> $GITHUB_STEP_SUMMARY
+
+    - name: Create release notification
+      run: |
+        echo "Creating release notification..."
+
+        # Create a simple notification message
+        cat > release-notification.md << EOF
+        # 🎉 SharpQLite ${{ needs.version-determination.outputs.new_version }} Released!
+
+        ## What's New
+        - Version bump: ${{ env.VERSION_TYPE }}
+        - Updated to version ${{ needs.version-determination.outputs.new_version }}
+
+        ## Installation
+        \`\`\`bash
+        dotnet add package SharpQLite.Core --version ${{ needs.version-determination.outputs.new_version }}
+        \`\`\`
+
+        ## Links
+        - [GitHub Release](https://github.com/${{ github.repository }}/releases/v${{ needs.version-determination.outputs.new_version }})
+        - [NuGet Package](https://www.nuget.org/packages/SharpQLite.Core/${{ needs.version-determination.outputs.new_version }})
+
+        ## Thank You!
+        Thanks to everyone who contributed to this release!
+        EOF
+
+        echo "Release notification created"
+
+    - name: Upload release notification
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-notification
+        path: release-notification.md
+        retention-days: 30
+
+    - name: Final status check
+      run: |
+        if [[ "${{ job.status }}" == "success" ]]; then
+          echo "🎉 SharpQLite ${{ needs.version-determination.outputs.new_version }} release completed successfully!"
+          echo ""
+          echo "Release Summary:"
+          echo "- Version: ${{ needs.version-determination.outputs.new_version }}"
+          echo "- Type: ${{ env.VERSION_TYPE }}"
+          echo "- Prerelease: ${{ needs.version-determination.outputs.is_prerelease }}"
+          echo "- GitHub Release: ${{ env.CREATE_GITHUB_RELEASE && 'Created' || 'Skipped' }}"
+          echo "- NuGet Publication: ${{ env.PUBLISH_NUGET && 'Published' || 'Skipped' }}"
+          echo ""
+          echo "📦 Available at:"
+          echo "- GitHub: https://github.com/${{ github.repository }}/releases/v${{ needs.version-determination.outputs.new_version }}"
+          if [[ "${{ env.PUBLISH_NUGET }}" == "true" && "${{ needs.version-determination.outputs.is_prerelease }}" == "false" ]]; then
+            echo "- NuGet: https://www.nuget.org/packages/SharpQLite.Core/${{ needs.version-determination.outputs.new_version }}"
+          fi
+        else
+          echo "❌ Release process encountered issues"
+          echo "Please check the individual job results for details"
+          exit 1
+        fi

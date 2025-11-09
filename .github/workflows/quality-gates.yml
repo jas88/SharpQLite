@@ -1,0 +1,1171 @@
+name: Quality Gates and Validation
+
+on:
+  push:
+    branches: [ main, develop, 'release/*' ]
+  pull_request:
+    branches: [ main, develop, 'release/*' ]
+  schedule:
+    # Run quality gates daily at 5 AM UTC
+    - cron: '0 5 * * *'
+  workflow_dispatch:
+    inputs:
+      strict_mode:
+        description: 'Enable strict quality gates'
+        required: false
+        default: false
+        type: boolean
+      skip_performance:
+        description: 'Skip performance checks'
+        required: false
+        default: false
+        type: boolean
+
+env:
+  DOTNET_VERSION: '8.0.x'
+  SOLUTION_FILE: 'SharpQLite.sln'
+  STRICT_MODE: ${{ github.event.inputs.strict_mode == 'true' }}
+  SKIP_PERFORMANCE: ${{ github.event.inputs.skip_performance == 'true' }}
+  # Quality thresholds
+  MIN_TEST_COVERAGE: 80
+  MAX_CODE_DUPLICATION: 3.0
+  MAX_CYCLOMATIC_COMPLEXITY: 15
+  MAX_CLASS_COUPLING: 20
+  MAX_MAINTAINABILITY_INDEX: 69  # Lower is worse, so 69 is threshold
+  MIN_TECHNICAL_DEBT_RATIO: 0.05  # 5% maximum
+  MAX_CRITICAL_VIOLATIONS: 0
+  MAX_MAJOR_VIOLATIONS: 5
+  MAX_MINOR_VIOLATIONS: 20
+
+jobs:
+  # Quality gate configuration
+  quality-config:
+    name: Quality Gate Configuration
+    runs-on: ubuntu-latest
+    outputs:
+      strict_mode: ${{ steps.config.outputs.strict_mode }}
+      skip_performance: ${{ steps.config.outputs.skip_performance }}
+      quality_level: ${{ steps.config.outputs.quality_level }}
+      thresholds: ${{ steps.config.outputs.thresholds }}
+
+    steps:
+    - name: Configure quality gates
+      id: config
+      run: |
+        STRICT_MODE="${{ env.STRICT_MODE }}"
+        SKIP_PERF="${{ env.SKIP_PERFORMANCE }}"
+
+        # Adjust settings based on context
+        if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+          QUALITY_LEVEL="standard"
+        elif [[ "${{ github.event_name }}" == "schedule" ]]; then
+          QUALITY_LEVEL="comprehensive"
+          STRICT_MODE="true"
+        elif [[ "$STRICT_MODE" == "true" ]]; then
+          QUALITY_LEVEL="strict"
+        else
+          QUALITY_LEVEL="standard"
+        fi
+
+        # Set thresholds based on quality level
+        case "$QUALITY_LEVEL" in
+          "strict")
+            MIN_COVERAGE=90
+            MAX_DUPLICATION=1.0
+            MAX_COMPLEXITY=10
+            MAX_COUPLING=15
+            MAX_MAJOR=2
+            MAX_MINOR=10
+            ;;
+          "comprehensive")
+            MIN_COVERAGE=85
+            MAX_DUPLICATION=2.0
+            MAX_COMPLEXITY=12
+            MAX_COUPLING=18
+            MAX_MAJOR=3
+            MAX_MINOR=15
+            ;;
+          "standard"|*)
+            MIN_COVERAGE=80
+            MAX_DUPLICATION=3.0
+            MAX_COMPLEXITY=15
+            MAX_COUPLING=20
+            MAX_MAJOR=5
+            MAX_MINOR=20
+            ;;
+        esac
+
+        echo "strict_mode=$STRICT_MODE" >> $GITHUB_OUTPUT
+        echo "skip_performance=$SKIP_PERF" >> $GITHUB_OUTPUT
+        echo "quality_level=$QUALITY_LEVEL" >> $GITHUB_OUTPUT
+
+        # Output thresholds as JSON
+        cat > thresholds.json << EOF
+        {
+          "min_test_coverage": $MIN_COVERAGE,
+          "max_code_duplication": $MAX_DUPLICATION,
+          "max_cyclomatic_complexity": $MAX_COMPLEXITY,
+          "max_class_coupling": $MAX_COUPLING,
+          "max_major_violations": $MAX_MAJOR,
+          "max_minor_violations": $MAX_MINOR,
+          "max_critical_violations": $MAX_CRITICAL_VIOLATIONS
+        }
+        EOF
+
+        echo "thresholds=$(cat thresholds.json | jq -c .)" >> $GITHUB_OUTPUT
+
+        echo "Quality gate configuration:"
+        echo "  Quality Level: $QUALITY_LEVEL"
+        echo "  Strict Mode: $STRICT_MODE"
+        echo "  Skip Performance: $SKIP_PERF"
+        echo "  Min Coverage: $MIN_COVERAGE%"
+        echo "  Max Duplication: $MAX_DUPLICATION%"
+
+    - name: Upload configuration
+      uses: actions/upload-artifact@v4
+      with:
+        name: quality-config
+        path: thresholds.json
+        retention-days: 7
+
+  # Code quality analysis
+  code-quality:
+    name: Code Quality Analysis
+    runs-on: ubuntu-latest
+    needs: quality-config
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Setup quality analysis tools
+      run: |
+        echo "Setting up quality analysis tools..."
+
+        # Install SonarScanner for .NET
+        dotnet tool install --global dotnet-sonarscanner
+
+        # Install additional analysis tools
+        pip install pandas numpy matplotlib seaborn
+
+        # Install code metrics tools
+        dotnet tool install --global Microsoft.CodeAnalysis.Metrics
+
+        echo "✅ Quality analysis tools installed"
+
+    - name: Download quality configuration
+      uses: actions/download-artifact@v4
+      with:
+        name: quality-config
+        path: ./
+
+    - name: Run SonarCloud analysis
+      run: |
+        echo "Running SonarCloud code analysis..."
+
+        # Parse thresholds from configuration
+        MIN_COVERAGE=$(echo '${{ needs.quality-config.outputs.thresholds }}' | jq -r '.min_test_coverage')
+        MAX_DUPLICATION=$(echo '${{ needs.quality-config.outputs.thresholds }}' | jq -r '.max_code_duplication')
+
+        # Begin SonarCloud analysis
+        dotnet sonarscanner begin \
+          /k:"SharpQLite" \
+          /d:sonar.login="${{ secrets.SONAR_TOKEN }}" \
+          /d:sonar.host.url="${{ secrets.SONAR_HOST_URL }}" \
+          /d:sonar.cs.coverage.exclusions="**/*Tests*.cs,**/TestFramework/**/*.cs" \
+          /d:sonar.coverage.exclusions="**/*Tests*.cs,**/TestFramework/**/*..cs" \
+          /d:sonar.cs.xunit.reports.paths="**/TestResults/*.trx" \
+          /d:sonar.coverage.reportPaths="**/coverage.cobertura.xml" \
+          /d:sonar.duplication.minimumTokens=100 \
+          /d:sonar.coverage.minimum=$MIN_COVERAGE \
+          /d:sonar.cpd.exclusions="**/*Tests*.cs,**/TestFramework/**/*..cs" \
+          /d:sonar.qualitygate.wait=true || echo "SonarCloud analysis skipped (no token)"
+
+        # Build with analysis
+        dotnet build ${{ env.SOLUTION_FILE }} \
+          --configuration Release \
+          -p:IncludeSymbols=true \
+          -p:SymbolPackageFormat=snupkg
+
+        # End SonarCloud analysis
+        dotnet sonarscanner end /d:sonar.login="${{ secrets.SONAR_TOKEN }}" || echo "SonarCloud analysis completed"
+
+    - name: Calculate code metrics
+      run: |
+        echo "Calculating code metrics..."
+
+        mkdir -p code-metrics
+
+        # Generate metrics for each project
+        for project in src/*/SharpQLite.*.csproj; do
+          if [ -f "$project" ]; then
+            project_name=$(basename "$project" .csproj)
+            echo "Analyzing $project_name..."
+
+            dotnet-metrics "$project" \
+              --output "code-metrics/${project_name}-metrics.json" \
+              --output-format json || echo "Metrics analysis failed for $project_name"
+          fi
+        done
+
+        echo "✅ Code metrics calculated"
+
+    - name: Analyze code complexity
+      run: |
+        echo "Analyzing code complexity..."
+
+        python3 << 'EOF'
+        import json
+        import os
+        import re
+        from pathlib import Path
+
+        def analyze_complexity():
+            results = {
+                'total_files': 0,
+                'total_lines': 0,
+                'complex_methods': [],
+                'large_files': [],
+                'deeply_nested_code': [],
+                'many_parameters': [],
+                'summary': {
+                    'max_complexity': 0,
+                    'avg_complexity': 0,
+                    'max_nesting': 0,
+                    'max_parameters': 0
+                }
+            }
+
+            complexity_threshold = int(os.getenv('MAX_CYCLOMATIC_COMPLEXITY', 15))
+            max_nesting = 5
+            max_parameters = 8
+            max_file_lines = 500
+
+            # Analyze source files
+            for root, dirs, files in os.walk('src'):
+                # Skip bin and obj directories
+                dirs[:] = [d for d in dirs if d not in ['bin', 'obj']]
+
+                for file in files:
+                    if file.endswith('.cs'):
+                        file_path = os.path.join(root, file)
+                        try:
+                            with open(file_path, 'r', encoding='utf-8') as f:
+                                content = f.read()
+                                lines = content.split('\n')
+
+                                results['total_files'] += 1
+                                results['total_lines'] += len(lines)
+
+                                # Check file size
+                                if len(lines) > max_file_lines:
+                                    results['large_files'].append({
+                                        'file': file_path,
+                                        'lines': len(lines)
+                                    })
+
+                                # Analyze methods for complexity
+                                method_pattern = r'(?:public|private|protected|internal)\s+(?:static\s+)?(?:async\s+)?[\w<>\[\],\.]+\s+(\w+)\s*\([^)]*\)\s*{'
+                                methods = re.finditer(method_pattern, content)
+
+                                for method_match in methods:
+                                    method_start = method_match.start()
+                                    method_name = method_match.group(1)
+
+                                    # Find method body
+                                    brace_count = 0
+                                    method_end = method_start
+                                    in_method = False
+
+                                    for i, char in enumerate(content[method_start:], method_start):
+                                        if char == '{':
+                                            brace_count += 1
+                                            in_method = True
+                                        elif char == '}':
+                                            brace_count -= 1
+                                            if in_method and brace_count == 0:
+                                                method_end = i
+                                                break
+
+                                    method_content = content[method_start:method_end]
+
+                                    # Calculate complexity (simplified)
+                                    complexity_keywords = ['if', 'else', 'while', 'for', 'foreach', 'switch', 'case', 'catch', '&&', '||', '??']
+                                    complexity = sum(len(re.findall(r'\b' + keyword + r'\b', method_content, re.IGNORECASE)) for keyword in complexity_keywords)
+                                    complexity += 1  # Base complexity
+
+                                    if complexity > complexity_threshold:
+                                        results['complex_methods'].append({
+                                            'file': file_path,
+                                            'method': method_name,
+                                            'complexity': complexity
+                                        })
+
+                                    # Check parameter count
+                                    param_pattern = r'\(([^)]*)\)'
+                                    param_match = re.search(param_pattern, method_match.group(0))
+                                    if param_match:
+                                        params = param_match.group(1).split(',')
+                                        param_count = len([p.strip() for p in params if p.strip()])
+
+                                        if param_count > max_parameters:
+                                            results['many_parameters'].append({
+                                                'file': file_path,
+                                                'method': method_name,
+                                                'parameters': param_count
+                                            })
+
+                                    # Check nesting depth
+                                    max_nesting_depth = 0
+                                    current_depth = 0
+                                    for char in method_content:
+                                        if char == '{':
+                                            current_depth += 1
+                                            max_nesting_depth = max(max_nesting_depth, current_depth)
+                                        elif char == '}':
+                                            current_depth -= 1
+
+                                    if max_nesting_depth > max_nesting:
+                                        results['deeply_nested_code'].append({
+                                            'file': file_path,
+                                            'method': method_name,
+                                            'nesting_depth': max_nesting_depth
+                                        })
+
+                                    results['summary']['max_complexity'] = max(results['summary']['max_complexity'], complexity)
+
+                        except Exception as e:
+                            print(f"Error analyzing {file_path}: {e}")
+
+            # Calculate averages
+            if results['complex_methods']:
+                total_complexity = sum(m['complexity'] for m in results['complex_methods'])
+                results['summary']['avg_complexity'] = total_complexity / len(results['complex_methods'])
+
+            if results['deeply_nested_code']:
+                results['summary']['max_nesting'] = max(n['nesting_depth'] for n in results['deeply_nested_code'])
+
+            if results['many_parameters']:
+                results['summary']['max_parameters'] = max(p['parameters'] for p in results['many_parameters'])
+
+            # Save results
+            with open('code-metrics/complexity-analysis.json', 'w') as f:
+                json.dump(results, f, indent=2)
+
+            print(f"Complexity analysis completed:")
+            print(f"  Total files: {results['total_files']}")
+            print(f"  Total lines: {results['total_lines']}")
+            print(f"  Complex methods: {len(results['complex_methods'])}")
+            print(f"  Large files: {len(results['large_files'])}")
+            print(f"  Max complexity: {results['summary']['max_complexity']}")
+
+            return results
+
+        if __name__ == "__main__":
+            analyze_complexity()
+        EOF
+
+    - name: Check for code duplication
+      run: |
+        echo "Checking for code duplication..."
+
+        # Simple duplication check using common patterns
+        python3 << 'EOF'
+        import re
+        import os
+        from collections import defaultdict
+
+        def check_duplication():
+            method_signatures = defaultdict(list)
+            large_blocks = []
+
+            max_duplication = float(os.getenv('MAX_CODE_DUPLICATION', 3.0))
+            min_block_size = 10  # lines
+
+            for root, dirs, files in os.walk('src'):
+                dirs[:] = [d for d in dirs if d not in ['bin', 'obj', 'Generated']]
+
+                for file in files:
+                    if file.endswith('.cs'):
+                        file_path = os.path.join(root, file)
+                        try:
+                            with open(file_path, 'r', encoding='utf-8') as f:
+                                content = f.read()
+                                lines = content.split('\n')
+
+                            # Check for duplicate method signatures
+                            method_pattern = r'(?:public|private|protected|internal)\s+(?:static\s+)?(?:async\s+)?[\w<>\[\],\.]+\s+(\w+)\s*\([^)]*\)'
+                            methods = re.findall(method_pattern, content)
+
+                            for method in methods:
+                                if len(method) > 3:  # Ignore very short method names
+                                    method_signatures[method].append(file_path)
+
+                            # Check for large blocks of similar code
+                            for i in range(len(lines) - min_block_size):
+                                block = '\n'.join(lines[i:i + min_block_size]).strip()
+                                if len(block) > 100:  # Minimum character count
+                                    # Simple hash for similarity
+                                    block_hash = hash(re.sub(r'\s+', '', block))
+                                    large_blocks.append((block_hash, file_path, i, block))
+
+                        except Exception as e:
+                            print(f"Error analyzing {file_path}: {e}")
+
+            # Find duplicate methods
+            duplicate_methods = {method: files for method, files in method_signatures.items() if len(files) > 1}
+
+            # Find duplicate blocks (simplified)
+            block_counts = defaultdict(list)
+            for block_hash, file_path, line_num, block in large_blocks:
+                block_counts[block_hash].append((file_path, line_num, block))
+
+            duplicate_blocks = {hash_val: blocks for hash_val, blocks in block_counts.items() if len(blocks) > 1}
+
+            # Calculate duplication percentage
+            total_methods = sum(len(files) for files in method_signatures.values())
+            duplicate_method_count = sum(len(files) - 1 for files in duplicate_methods.values())
+            duplication_percentage = (duplicate_method_count / total_methods * 100) if total_methods > 0 else 0
+
+            results = {
+                'total_methods': total_methods,
+                'duplicate_methods': duplicate_methods,
+                'duplicate_blocks': len(duplicate_blocks),
+                'duplication_percentage': duplication_percentage,
+                'exceeds_threshold': duplication_percentage > max_duplication
+            }
+
+            with open('code-metrics/duplication-analysis.json', 'w') as f:
+                import json
+                json.dump(results, f, indent=2)
+
+            print(f"Code duplication analysis:")
+            print(f"  Total methods: {total_methods}")
+            print(f"  Duplicate methods: {len(duplicate_methods)}")
+            print(f"  Duplication percentage: {duplication_percentage:.2f}%")
+            print(f"  Threshold: {max_duplication}%")
+            print(f"  Exceeds threshold: {results['exceeds_threshold']}")
+
+            return results
+
+        if __name__ == "__main__":
+            check_duplication()
+        EOF
+
+    - name: Quality gate validation
+      run: |
+        echo "Validating quality gates..."
+
+        # Load configuration
+        MAX_COMPLEXITY=$(echo '${{ needs.quality-config.outputs.thresholds }}' | jq -r '.max_cyclomatic_complexity')
+        MAX_MAJOR=$(echo '${{ needs.quality-config.outputs.thresholds }}' | jq -r '.max_major_violations')
+        MAX_MINOR=$(echo '${{ needs.quality-config.outputs.thresholds }}' | jq -r '.max_minor_violations')
+
+        # Check complexity analysis
+        if [ -f "code-metrics/complexity-analysis.json" ]; then
+          MAX_COMPLEXITY_FOUND=$(python3 -c "import json; print(json.load(open('code-metrics/complexity-analysis.json'))['summary']['max_complexity'])")
+          COMPLEX_METHODS=$(python3 -c "import json; print(len(json.load(open('code-metrics/complexity-analysis.json'))['complex_methods']))")
+
+          echo "Complexity validation:"
+          echo "  Max complexity found: $MAX_COMPLEXITY_FOUND"
+          echo "  Threshold: $MAX_COMPLEXITY"
+          echo "  Complex methods: $COMPLEX_METHODS"
+
+          if [ "$MAX_COMPLEXITY_FOUND" -gt "$MAX_COMPLEXITY" ]; then
+            echo "❌ COMPLEXITY GATE FAILED: Max complexity $MAX_COMPLEXITY_FOUND exceeds threshold $MAX_COMPLEXITY"
+            exit 1
+          fi
+        fi
+
+        # Check duplication analysis
+        if [ -f "code-metrics/duplication-analysis.json" ]; then
+          DUPLICATION_PERCENT=$(python3 -c "import json; print(json.load(open('code-metrics/duplication-analysis.json'))['duplication_percentage'])")
+          EXCEEDS_THRESHOLD=$(python3 -c "import json; print(json.load(open('code-metrics/duplication-analysis.json'))['exceeds_threshold'])")
+
+          echo "Duplication validation:"
+          echo "  Duplication percentage: $DUPLICATION_PERCENT%"
+          echo "  Exceeds threshold: $EXCEEDS_THRESHOLD"
+
+          if [ "$EXCEEDS_THRESHOLD" == "true" ]; then
+            echo "❌ DUPLICATION GATE FAILED: Code duplication exceeds threshold"
+            exit 1
+          fi
+        fi
+
+        echo "✅ Quality gates passed"
+
+    - name: Upload code quality results
+      uses: actions/upload-artifact@v4
+      with:
+        name: code-quality-results
+        path: |
+          code-metrics/
+          .sonarqube/
+        retention-days: 30
+
+  # Test quality validation
+  test-quality:
+    name: Test Quality Validation
+    runs-on: ubuntu-latest
+    needs: quality-config
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Download quality configuration
+      uses: actions/download-artifact@v4
+      with:
+        name: quality-config
+        path: ./
+
+    - name: Restore dependencies
+      run: dotnet restore ${{ env.SOLUTION_FILE }} --locked-mode
+
+    - name: Run tests with quality analysis
+      run: |
+        echo "Running comprehensive test suite with quality analysis..."
+
+        # Create test results directory
+        mkdir -p test-results
+
+        # Run unit tests with coverage
+        dotnet test tests/SharpQLite.Tests/ \
+          --configuration Release \
+          --no-build \
+          --logger "trx;LogFileName=unit-tests.trx" \
+          --results-directory test-results/unit-tests \
+          --collect:"XPlat Code Coverage" \
+          --results-directory test-results/coverage
+
+        # Run integration tests
+        dotnet test tests/SharpQLite.IntegrationTests/ \
+          --configuration Release \
+          --no-build \
+          --logger "trx;LogFileName=integration-tests.trx" \
+          --results-directory test-results/integration-tests
+
+        # Run compatibility tests
+        dotnet test tests/SharpQLite.CompatibilityTests/ \
+          --configuration Release \
+          --no-build \
+          --logger "trx;LogFileName=compatibility-tests.trx" \
+          --results-directory test-results/compatibility-tests
+
+        echo "✅ All test suites completed"
+
+    - name: Analyze test coverage
+      run: |
+        echo "Analyzing test coverage..."
+
+        # Parse coverage thresholds from config
+        MIN_COVERAGE=$(echo '${{ needs.quality-config.outputs.thresholds }}' | jq -r '.min_test_coverage')
+
+        # Find coverage files
+        COVERAGE_FILES=$(find test-results/coverage -name "coverage.cobertura.xml" 2>/dev/null)
+
+        if [ -n "$COVERAGE_FILES" ]; then
+          echo "Found coverage files:"
+          echo "$COVERAGE_FILES"
+
+          # Install coverage tool
+          dotnet tool install --global dotnet-coverage
+
+          # Merge coverage reports
+          if [ $(echo "$COVERAGE_FILES" | wc -l) -gt 1 ]; then
+            dotnet coverage merge $COVERAGE_FILES \
+              --output-format cobertura \
+              --output test-results/merged-coverage.xml
+            COVERAGE_FILE="test-results/merged-coverage.xml"
+          else
+            COVERAGE_FILE=$(echo "$COVERAGE_FILES" | head -1)
+          fi
+
+          # Extract coverage percentage
+          COVERAGE_PERCENT=$(grep -o 'line-rate="[0-9.]*"' "$COVERAGE_FILE" | grep -o '[0-9.]*' | head -1)
+          COVERAGE_PERCENT=$(echo "$COVERAGE_PERCENT * 100" | bc -l 2>/dev/null || echo "0")
+
+          echo "Test coverage: ${COVERAGE_PERCENT}%"
+          echo "Required minimum: ${MIN_COVERAGE}%"
+
+          # Validate coverage threshold
+          if (( $(echo "$COVERAGE_PERCENT < $MIN_COVERAGE" | bc -l) )); then
+            echo "❌ COVERAGE GATE FAILED: Test coverage ${COVERAGE_PERCENT}% is below minimum threshold ${MIN_COVERAGE}%"
+            exit 1
+          else
+            echo "✅ Coverage gate passed: ${COVERAGE_PERCENT}% >= ${MIN_COVERAGE}%"
+          fi
+
+          # Generate coverage report
+          dotnet coverage report "$COVERAGE_FILE" \
+            --output-type summary \
+            --output test-results/coverage-summary.txt
+        else
+          echo "⚠️ No coverage files found - cannot validate coverage"
+          if [[ "${{ needs.quality-config.outputs.strict_mode }}" == "true" ]]; then
+            echo "❌ Strict mode enabled - failing due to missing coverage"
+            exit 1
+          fi
+        fi
+
+    - name: Analyze test results
+      run: |
+        echo "Analyzing test results..."
+
+        python3 << 'EOF'
+        import json
+        import os
+        import xml.etree.ElementTree as ET
+from pathlib import Path
+
+def analyze_test_results():
+    results = {
+        'total_tests': 0,
+        'passed_tests': 0,
+        'failed_tests': 0,
+        'skipped_tests': 0,
+        'test_suites': [],
+        'failed_tests_details': [],
+        'coverage_percentage': 0,
+        'quality_score': 0
+    }
+
+    # Analyze TRX files
+    for root, dirs, files in os.walk('test-results'):
+        for file in files:
+            if file.endswith('.trx'):
+                try:
+                    tree = ET.parse(os.path.join(root, file))
+                    xml_root = tree.getroot()
+
+                    # Parse test results
+                    for result in xml_root.findall('.//{http://microsoft.com/schemas/VisualStudio/TeamTest/2010}UnitTestResult'):
+                        outcome = result.get('outcome', 'Unknown')
+                        test_name = result.get('testName', 'Unknown')
+
+                        results['total_tests'] += 1
+
+                        if outcome == 'Passed':
+                            results['passed_tests'] += 1
+                        elif outcome == 'Failed':
+                            results['failed_tests'] += 1
+                            # Get failure details
+                            failure = result.find('.//{http://microsoft.com/schemas/VisualStudio/TeamTest/2010}Output')
+                            if failure is not None:
+                                error_info = failure.find('.//{http://microsoft.com/schemas/VisualStudio/TeamTest/2010}ErrorInfo')
+                                if error_info is not None:
+                                    message = error_info.find('.//{http://microsoft.com/schemas/VisualStudio/TeamTest/2010}Message')
+                                    if message is not None and message.text:
+                                        results['failed_tests_details'].append({
+                                            'test': test_name,
+                                            'error': message.text[:200] + '...' if len(message.text) > 200 else message.text
+                                        })
+
+                        elif outcome == 'NotExecuted':
+                            results['skipped_tests'] += 1
+
+                except Exception as e:
+                    print(f"Error parsing TRX file {file}: {e}")
+
+    # Calculate coverage percentage from coverage summary
+    if os.path.exists('test-results/coverage-summary.txt'):
+        try:
+            with open('test-results/coverage-summary.txt', 'r') as f:
+                content = f.read()
+                # Look for line coverage percentage
+                import re
+                coverage_match = re.search(r'Line coverage:\s*([0-9.]+)%', content)
+                if coverage_match:
+                    results['coverage_percentage'] = float(coverage_match.group(1))
+        except Exception as e:
+            print(f"Error reading coverage summary: {e}")
+
+    # Calculate quality score
+    if results['total_tests'] > 0:
+        pass_rate = results['passed_tests'] / results['total_tests']
+        coverage_weight = 0.4
+        test_weight = 0.6
+
+        results['quality_score'] = (pass_rate * test_weight * 100) + (results['coverage_percentage'] * coverage_weight)
+
+    # Save results
+    with open('test-results/test-quality-analysis.json', 'w') as f:
+        json.dump(results, f, indent=2)
+
+    print(f"Test quality analysis:")
+    print(f"  Total tests: {results['total_tests']}")
+    print(f"  Passed: {results['passed_tests']}")
+    print(f"  Failed: {results['failed_tests']}")
+    print(f"  Skipped: {results['skipped_tests']}")
+    print(f"  Coverage: {results['coverage_percentage']:.1f}%")
+    print(f"  Quality score: {results['quality_score']:.1f}/100")
+
+    return results
+
+if __name__ == "__main__":
+    analyze_test_results()
+        EOF
+
+    - name: Validate test quality
+      run: |
+        echo "Validating test quality gates..."
+
+        if [ -f "test-results/test-quality-analysis.json" ]; then
+          FAILED_TESTS=$(python3 -c "import json; print(json.load(open('test-results/test-quality-analysis.json'))['failed_tests'])")
+          TOTAL_TESTS=$(python3 -c "import json; print(json.load(open('test-results/test-quality-analysis.json'))['total_tests'])")
+          QUALITY_SCORE=$(python3 -c "import json; print(json.load(open('test-results/test-quality-analysis.json'))['quality_score'])")
+
+          echo "Test quality validation:"
+          echo "  Failed tests: $FAILED_TESTS"
+          echo "  Total tests: $TOTAL_TESTS"
+          echo "  Quality score: $QUALITY_SCORE"
+
+          # Validate test failures
+          if [ "$FAILED_TESTS" -gt 0 ]; then
+            echo "❌ TEST QUALITY GATE FAILED: $FAILED_TESTS tests failed"
+            exit 1
+          fi
+
+          # Validate quality score (must be above 80)
+          if (( $(echo "$QUALITY_SCORE < 80" | bc -l) )); then
+            echo "❌ TEST QUALITY GATE FAILED: Quality score $QUALITY_SCORE is below minimum 80"
+            exit 1
+          fi
+
+          echo "✅ Test quality gates passed"
+        else
+          echo "❌ Test quality analysis not found"
+          exit 1
+        fi
+
+    - name: Upload test quality results
+      uses: actions/upload-artifact@v4
+      with:
+        name: test-quality-results
+        path: test-results/
+        retention-days: 30
+
+  # Performance quality check (if not skipped)
+  performance-quality:
+    name: Performance Quality Check
+    runs-on: ubuntu-latest
+    needs: quality-config
+    if: needs.quality-config.outputs.skip_performance != 'true'
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Restore and build
+      run: |
+        dotnet restore ${{ env.SOLUTION_FILE }} --locked-mode
+        dotnet build ${{ env.SOLUTION_FILE }} --configuration Release
+
+    - name: Run performance benchmarks
+      run: |
+        echo "Running performance quality checks..."
+
+        # Run quick benchmarks
+        if [ -d "benchmarks/SharpQLite.Benchmarks" ]; then
+          cd benchmarks/SharpQLite.Benchmarks
+
+          dotnet run --configuration Release \
+            -- \
+            --job ShortRun \
+            --iterationCount 3 \
+            --warmupCount 1 \
+            --filter "CriticalPath|CoreOperations" \
+            --export json
+
+          # Copy results
+          mkdir -p ../../performance-results
+          find . -name "BenchmarkDotNet.Artifacts" -type d | while read dir; do
+            if [[ -d "$dir" ]]; then
+              cp -r "$dir"/* ../../performance-results/ || true
+            fi
+          done
+
+          echo "✅ Performance benchmarks completed"
+        else
+          echo "⚠️ No benchmarks found - skipping performance checks"
+        fi
+
+    - name: Validate performance quality
+      run: |
+        echo "Validating performance quality..."
+
+        if [ -f "performance-results/results.json" ]; then
+          # Check for extremely slow benchmarks (potential performance issues)
+          SLOW_BENCHMARKS=$(python3 -c "
+import json
+with open('performance-results/results.json', 'r') as f:
+    data = json.load(f)
+slow_count = sum(1 for b in data.get('Benchmarks', []) if b.get('Mean', 0) > 10000000)  # > 10ms
+print(slow_count)
+")
+
+          echo "Performance validation:"
+          echo "  Slow benchmarks (>10ms): $SLOW_BENCHMARKS"
+
+          # Fail if too many slow benchmarks in strict mode
+          if [[ "${{ needs.quality-config.outputs.strict_mode }}" == "true" && "$SLOW_BENCHMARKS" -gt 3 ]]; then
+            echo "❌ PERFORMANCE QUALITY GATE FAILED: Too many slow benchmarks in strict mode"
+            exit 1
+          fi
+
+          echo "✅ Performance quality gates passed"
+        else
+          echo "⚠️ No performance results found - cannot validate performance"
+        fi
+
+    - name: Upload performance results
+      uses: actions/upload-artifact@v4
+      with:
+        name: performance-quality-results
+        path: performance-results/
+        retention-days: 30
+
+  # Comprehensive quality report
+  quality-report:
+    name: Quality Report Generation
+    runs-on: ubuntu-latest
+    needs: [quality-config, code-quality, test-quality, performance-quality]
+    if: always()
+
+    steps:
+    - name: Download all quality results
+      uses: actions/download-artifact@v4
+      with:
+        path: quality-results/
+        merge-multiple: true
+
+    - name: Generate comprehensive quality report
+      run: |
+        echo "Generating comprehensive quality report..."
+
+        python3 << 'EOF'
+        import json
+        import os
+from datetime import datetime
+
+def generate_quality_report():
+    report = {
+        'report_metadata': {
+            'generated_at': datetime.now().isoformat(),
+            'repository': os.getenv('GITHUB_REPOSITORY', 'Unknown'),
+            'commit': os.getenv('GITHUB_SHA', 'Unknown'),
+            'branch': os.getenv('GITHUB_REF_NAME', 'Unknown'),
+            'quality_level': os.getenv('QUALITY_LEVEL', 'Unknown')
+        },
+        'quality_gates': {
+            'code_quality': 'passed',
+            'test_quality': 'passed',
+            'performance_quality': 'passed',
+            'overall_status': 'passed'
+        },
+        'metrics': {},
+        'violations': [],
+        'recommendations': [],
+        'quality_score': 0
+    }
+
+    # Analyze code quality results
+    if os.path.exists('code-quality-results/code-metrics/complexity-analysis.json'):
+        try:
+            with open('code-quality-results/code-metrics/complexity-analysis.json', 'r') as f:
+                complexity_data = json.load(f)
+
+            report['metrics']['code'] = {
+                'total_files': complexity_data.get('total_files', 0),
+                'total_lines': complexity_data.get('total_lines', 0),
+                'complex_methods': len(complexity_data.get('complex_methods', [])),
+                'large_files': len(complexity_data.get('large_files', [])),
+                'max_complexity': complexity_data.get('summary', {}).get('max_complexity', 0)
+            }
+
+            if complexity_data.get('complex_methods'):
+                report['violations'].extend([
+                    {
+                        'type': 'complexity',
+                        'severity': 'major',
+                        'description': f"Method '{m['method']}' in {m['file']} has complexity {m['complexity']}"
+                    } for m in complexity_data['complex_methods'][:5]
+                ])
+
+        except Exception as e:
+            print(f"Error loading complexity data: {e}")
+
+    if os.path.exists('code-quality-results/code-metrics/duplication-analysis.json'):
+        try:
+            with open('code-quality-results/code-metrics/duplication-analysis.json', 'r') as f:
+                dup_data = json.load(f)
+
+            report['metrics']['code']['duplication_percentage'] = dup_data.get('duplication_percentage', 0)
+
+            if dup_data.get('exceeds_threshold', False):
+                report['violations'].append({
+                    'type': 'duplication',
+                    'severity': 'major',
+                    'description': f"Code duplication {dup_data['duplication_percentage']:.1f}% exceeds threshold"
+                })
+
+        except Exception as e:
+            print(f"Error loading duplication data: {e}")
+
+    # Analyze test quality results
+    if os.path.exists('test-quality-results/test-quality-analysis.json'):
+        try:
+            with open('test-quality-results/test-quality-analysis.json', 'r') as f:
+                test_data = json.load(f)
+
+            report['metrics']['tests'] = {
+                'total_tests': test_data.get('total_tests', 0),
+                'passed_tests': test_data.get('passed_tests', 0),
+                'failed_tests': test_data.get('failed_tests', 0),
+                'skipped_tests': test_data.get('skipped_tests', 0),
+                'coverage_percentage': test_data.get('coverage_percentage', 0),
+                'quality_score': test_data.get('quality_score', 0)
+            }
+
+            if test_data.get('failed_tests', 0) > 0:
+                report['quality_gates']['test_quality'] = 'failed'
+                report['quality_gates']['overall_status'] = 'failed'
+                report['violations'].append({
+                    'type': 'test_failure',
+                    'severity': 'critical',
+                    'description': f"{test_data['failed_tests']} tests failed"
+                })
+
+            # Check coverage threshold
+            min_coverage = float(os.getenv('MIN_TEST_COVERAGE', 80))
+            if test_data.get('coverage_percentage', 0) < min_coverage:
+                report['violations'].append({
+                    'type': 'coverage',
+                    'severity': 'major',
+                    'description': f"Test coverage {test_data['coverage_percentage']:.1f}% below threshold {min_coverage}%"
+                })
+
+        except Exception as e:
+            print(f"Error loading test data: {e}")
+
+    # Calculate overall quality score
+    code_score = 100
+    for violation in report['violations']:
+        if violation['severity'] == 'critical':
+            code_score -= 20
+        elif violation['severity'] == 'major':
+            code_score -= 10
+        elif violation['severity'] == 'minor':
+            code_score -= 5
+
+    test_score = report['metrics'].get('tests', {}).get('quality_score', 0)
+
+    report['quality_score'] = (code_score + test_score) / 2
+
+    # Generate recommendations
+    if report['quality_score'] < 60:
+        report['recommendations'].append("CRITICAL: Quality score is below acceptable threshold")
+    elif report['quality_score'] < 80:
+        report['recommendations'].append("Consider addressing quality issues to improve score")
+
+    if report['metrics'].get('code', {}).get('complex_methods', 0) > 5:
+        report['recommendations'].append("Refactor complex methods to improve maintainability")
+
+    if report['metrics'].get('code', {}).get('duplication_percentage', 0) > 5:
+        report['recommendations'].append("Reduce code duplication through refactoring")
+
+    if report['metrics'].get('tests', {}).get('coverage_percentage', 0) < 85:
+        report['recommendations'].append("Increase test coverage for better code quality assurance")
+
+    # Save comprehensive report
+    with open('comprehensive-quality-report.json', 'w') as f:
+        json.dump(report, f, indent=2)
+
+    # Generate markdown summary
+    markdown = f"""# SharpQLite Quality Report
+
+**Generated:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S UTC')}
+**Repository:** {report['report_metadata']['repository']}
+**Commit:** {report['report_metadata']['commit'][:8]}
+**Quality Level:** {report['report_metadata']['quality_level'].title()}
+
+## 🎯 Overall Quality Score: {report['quality_score']:.1f}/100
+
+## 📊 Quality Gates Status
+
+| Gate | Status |
+|------|--------|
+| Code Quality | {report['quality_gates']['code_quality'].upper()} |
+| Test Quality | {report['quality_gates']['test_quality'].upper()} |
+| Performance Quality | {report['quality_gates']['performance_quality'].upper()} |
+| **Overall** | **{report['quality_gates']['overall_status'].upper()}** |
+
+## 📈 Metrics
+
+### Code Quality
+- **Total Files:** {report['metrics'].get('code', {}).get('total_files', 'N/A')}
+- **Total Lines:** {report['metrics'].get('code', {}).get('total_lines', 'N/A')}
+- **Complex Methods:** {report['metrics'].get('code', {}).get('complex_methods', 'N/A')}
+- **Code Duplication:** {report['metrics'].get('code', {}).get('duplication_percentage', 0):.1f}%
+
+### Test Quality
+- **Total Tests:** {report['metrics'].get('tests', {}).get('total_tests', 'N/A')}
+- **Passed Tests:** {report['metrics'].get('tests', {}).get('passed_tests', 'N/A')}
+- **Failed Tests:** {report['metrics'].get('tests', {}).get('failed_tests', 'N/A')}
+- **Test Coverage:** {report['metrics'].get('tests', {}).get('coverage_percentage', 0):.1f}%
+"""
+
+    if report['violations']:
+        markdown += "\n## ⚠️ Quality Violations\n\n"
+        for i, violation in enumerate(report['violations'][:10], 1):
+            markdown += f"{i}. **{violation['type'].title()}** ({violation['severity'].upper()}): {violation['description']}\n"
+
+    if report['recommendations']:
+        markdown += "\n## 📋 Recommendations\n\n"
+        for i, rec in enumerate(report['recommendations'], 1):
+            markdown += f"{i}. {rec}\n"
+
+    markdown += f"""
+
+## 🔍 Detailed Analysis
+
+Full analysis results are available in the artifacts:
+- Code complexity analysis
+- Test coverage reports
+- Performance benchmark results
+- Detailed violation reports
+
+---
+
+*This report was generated automatically as part of the SharpQLite quality pipeline.*
+"""
+
+    with open('quality-report.md', 'w') as f:
+        f.write(markdown)
+
+    print(f"Quality report generated with score: {report['quality_score']:.1f}/100")
+    return report
+
+if __name__ == "__main__":
+    generate_quality_report()
+        EOF
+
+    - name: Quality gate final validation
+      run: |
+        echo "Performing final quality gate validation..."
+
+        if [ -f "comprehensive-quality-report.json" ]; then
+          QUALITY_SCORE=$(python3 -c "import json; print(json.load(open('comprehensive-quality-report.json'))['quality_score'])")
+          OVERALL_STATUS=$(python3 -c "import json; print(json.load(open('comprehensive-quality-report.json'))['quality_gates']['overall_status'])")
+
+          echo "Final quality validation:"
+          echo "  Quality Score: $QUALITY_SCORE/100"
+          echo "  Overall Status: $OVERALL_STATUS"
+
+          # Determine if build should pass
+          if [[ "$OVERALL_STATUS" == "failed" ]]; then
+            echo "❌ QUALITY GATE FAILED: Critical quality issues detected"
+            echo "Address the violations before merging"
+            exit 1
+          elif [[ "$QUALITY_SCORE" -lt 60 ]]; then
+            echo "⚠️ QUALITY WARNING: Quality score $QUALITY_SCORE is below acceptable minimum"
+            echo "Review and address quality issues"
+            if [[ "${{ needs.quality-config.outputs.strict_mode }}" == "true" ]]; then
+              echo "❌ Strict mode enabled - failing due to low quality score"
+              exit 1
+            fi
+          else
+            echo "✅ Quality gates passed - code quality is acceptable"
+          fi
+        else
+          echo "❌ Quality report not found"
+          exit 1
+        fi
+
+    - name: Upload quality report
+      uses: actions/upload-artifact@v4
+      with:
+        name: comprehensive-quality-report
+        path: |
+          comprehensive-quality-report.json
+          quality-report.md
+          quality-results/
+        retention-days: 90
+
+    - name: Quality comment on PR
+      if: github.event_name == 'pull_request'
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require('fs');
+
+          if (fs.existsSync('quality-report.md')) {
+            const report = fs.readFileSync('quality-report.md', 'utf8');
+
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: `## 📊 Quality Report\n\n${report}`
+            });
+          }
+
+  # Quality Summary
+  quality-summary:
+    name: Quality Gates Summary
+    runs-on: ubuntu-latest
+    needs: [quality-config, code-quality, test-quality, performance-quality, quality-report]
+    if: always()
+
+    steps:
+    - name: Quality Summary
+      run: |
+        echo "## 📊 Quality Gates Summary" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "**Quality Level:** ${{ needs.quality-config.outputs.quality_level }}" >> $GITHUB_STEP_SUMMARY
+        echo "**Strict Mode:** ${{ needs.quality-config.outputs.strict_mode }}" >> $GITHUB_STEP_SUMMARY
+        echo "**Status:** ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+
+        echo "### Quality Gates Status:" >> $GITHUB_STEP_SUMMARY
+        echo "- Code Quality: ${{ needs.code-quality.result == 'success' && '✅ Passed' || '❌ Failed' }}" >> $GITHUB_STEP_SUMMARY
+        echo "- Test Quality: ${{ needs.test-quality.result == 'success' && '✅ Passed' || '❌ Failed' }}" >> $GITHUB_STEP_SUMMARY
+        echo "- Performance Quality: ${{ needs.performance-quality.result == 'success' && '✅ Passed' || (needs.quality-config.outputs.skip_performance == 'true' && '⏭️ Skipped' || '❌ Failed') }}" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+
+        echo "### Quality Metrics:" >> $GITHUB_STEP_SUMMARY
+        echo "- Test Coverage: ≥${{ env.MIN_TEST_COVERAGE }}%" >> $GITHUB_STEP_SUMMARY
+        echo "- Code Duplication: ≤${{ env.MAX_CODE_DUPLICATION }}%" >> $GITHUB_STEP_SUMMARY
+        echo "- Max Complexity: ≤${{ env.MAX_CYCLOMATIC_COMPLEXITY }}" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+
+        echo "### Recommendations:" >> $GITHUB_STEP_SUMMARY
+        echo "- Review detailed quality report in artifacts" >> $GITHUB_STEP_SUMMARY
+        echo "- Address any critical violations immediately" >> $GITHUB_STEP_SUMMARY
+        echo "- Maintain high quality standards for production readiness" >> $GITHUB_STEP_SUMMARY
+
+    - name: Notify quality status
+      run: |
+        if [[ "${{ job.status }}" == "success" ]]; then
+          echo "✅ SharpQLite quality gates passed successfully"
+          echo "Code quality meets production readiness standards"
+        else
+          echo "❌ SharpQLite quality gates failed"
+          echo "Review quality findings and address issues before merging"
+          exit 1
+        fi

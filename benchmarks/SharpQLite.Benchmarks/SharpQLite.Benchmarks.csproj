@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Performance benchmarks for SharpQLite library</Description>
+    <AssemblyName>SharpQLite.Benchmarks</AssemblyName>
+    <RootNamespace>SharpQLite.Benchmarks</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- Benchmark configuration -->
+    <StartupObject>SharpQLite.Benchmarks.Program</StartupObject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SharpQLite.Core\SharpQLite.Core.csproj" />
+    <ProjectReference Include="..\..\src\SharpQLite.Native\SharpQLite.Native.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.IO.Abstractions" Version="19.2.69" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Include test data for benchmarks -->
+    <Content Include="TestData\**\*.*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+</Project>

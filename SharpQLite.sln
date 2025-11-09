@@ -1,0 +1,167 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{A5D8B2A1-3F4C-4E2B-9A6D-7B8E9F0A1B2C}"
+EndProject
+
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{B6E9C3B2-4G5D-5F3C-AB7E-8C9F0A1B2C3D}"
+EndProject
+
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "benchmarks", "benchmarks", "{C7FAD4C3-5H6E-6G4D-BC8F-9D0G1B2C3D4E}"
+EndProject
+
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "docs", "docs", "{D8GBE5D4-6I7F-7H5E-CD9G-0E1H2C3D4E5F}"
+EndProject
+
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "test-data", "test-data", "{E9HCF6E5-7J8G-8I6F-DE0H-1F2I3D4E5F6G}"
+EndProject
+
+# Source Projects
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "SharpQLite.Core", "src\SharpQLite.Core\SharpQLite.Core.csproj", "{F1ADG7F6-8K9H-9J7G-EF1I-2G3H4E5F6H7I}"
+EndProject
+
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "SharpQLite.Native", "src\SharpQLite.Native\SharpQLite.Native.csproj", "{G2BEH8G7-9L1J-0K8H-FG2J-3H4I5F6G7I8J}"
+EndProject
+
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "SharpQLite.SourceGenerator", "src\SharpQLite.SourceGenerator\SharpQLite.SourceGenerator.csproj", "{H3CFI9H8-0M2K-1L9I-GH3K-4I5J6G7H8I9K}"
+EndProject
+
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "SharpQLite.CLI", "src\SharpQLite.CLI\SharpQLite.CLI.csproj", "{I4DGJ0I9-1N3L-2M0J-HI4L-5J6K7H8I9J0L}"
+EndProject
+
+# Test Framework
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "SharpQLite.TestFramework", "tests\SharpQLite.TestFramework\SharpQLite.TestFramework.csproj", "{J5EHK1J0-2O4M-3N1K-IJ5M-6K7L8H9I0J1M}"
+EndProject
+
+# Unit Tests
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "SharpQLite.Tests", "tests\SharpQLite.Tests\SharpQLite.Tests.csproj", "{K6FIL2K1-3P5N-4O2L-JK6N-7L8M9H0I1K2N}"
+EndProject
+
+# Compatibility Tests (C vs C#)
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "SharpQLite.CompatibilityTests", "tests\SharpQLite.CompatibilityTests\SharpQLite.CompatibilityTests.csproj", "{L7GJM3L2-4Q6O-5P3M-KL7O-8M9N0H1J2L3O}"
+EndProject
+
+# Memory Leak Detection Tests
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "SharpQLite.Memory.Tests", "tests\SharpQLite.Memory.Tests\SharpQLite.Memory.Tests.csproj", "{M8HKN4M3-5R7P-6Q4N-LM8P-9N0O1H2K3M4P}"
+EndProject
+
+# Vdbe Tests
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "SharpQLite.Vdbe.Tests", "tests\SharpQLite.Vdbe.Tests\SharpQLite.Vdbe.Tests.csproj", "{O9JMP5O4-7T9R-8S6P-NO9R-1P2Q3I4O5P6Q}"
+EndProject
+
+# Phase2 Integration Tests
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "SharpQLite.Phase2.IntegrationTests", "tests\SharpQLite.Phase2.IntegrationTests\SharpQLite.Phase2.IntegrationTests.csproj", "{P0KNQ6P5-8U0S-9T7Q-OP0S-2Q3R4J5P6Q7R}"
+EndProject
+
+# Performance Project
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "SharpQLite.Performance", "src\SharpQLite.Performance\SharpQLite.Performance.csproj", "{Q1LOR7Q6-9V1T-0U8R-PQ1T-3R4S5K6Q7R8S}"
+EndProject
+
+# Benchmark Project
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "SharpQLite.Benchmarks", "benchmarks\SharpQLite.Benchmarks\SharpQLite.Benchmarks.csproj", "{N9ILO5N4-6S8Q-7R5O-MN9Q-0O1P2H3L4N5Q}"
+EndProject
+
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Debug|x64 = Debug|x64
+		Debug|x86 = Debug|x86
+		Release|Any CPU = Release|Any CPU
+		Release|x64 = Release|x64
+		Release|x86 = Release|x86
+	EndGlobalSection
+
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		# Source Projects
+		{F1ADG7F6-8K9H-9J7G-EF1I-2G3H4E5F6H7I}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F1ADG7F6-8K9H-9J7G-EF1I-2G3H4E5F6H7I}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F1ADG7F6-8K9H-9J7G-EF1I-2G3H4E5F6H7I}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F1ADG7F6-8K9H-9J7G-EF1I-2G3H4E5F6H7I}.Release|Any CPU.Build.0 = Release|Any CPU
+
+		{G2BEH8G7-9L1J-0K8H-FG2J-3H4I5F6G7I8J}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{G2BEH8G7-9L1J-0K8H-FG2J-3H4I5F6G7I8J}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{G2BEH8G7-9L1J-0K8H-FG2J-3H4I5F6G7I8J}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{G2BEH8G7-9L1J-0K8H-FG2J-3H4I5F6G7I8J}.Release|Any CPU.Build.0 = Release|Any CPU
+
+		{H3CFI9H8-0M2K-1L9I-GH3K-4I5J6G7H8I9K}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{H3CFI9H8-0M2K-1L9I-GH3K-4I5J6G7H8I9K}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{H3CFI9H8-0M2K-1L9I-GH3K-4I5J6G7H8I9K}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{H3CFI9H8-0M2K-1L9I-GH3K-4I5J6G7H8I9K}.Release|Any CPU.Build.0 = Release|Any CPU
+
+		{I4DGJ0I9-1N3L-2M0J-HI4L-5J6K7H8I9J0L}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{I4DGJ0I9-1N3L-2M0J-HI4L-5J6K7H8I9J0L}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{I4DGJ0I9-1N3L-2M0J-HI4L-5J6K7H8I9J0L}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{I4DGJ0I9-1N3L-2M0J-HI4L-5J6K7H8I9J0L}.Release|Any CPU.Build.0 = Release|Any CPU
+
+		# Unit Tests
+		{J5EHK1J0-2O4M-3N1K-IJ5M-6K7L8H9I0J1M}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{J5EHK1J0-2O4M-3N1K-IJ5M-6K7L8H9I0J1M}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{J5EHK1J0-2O4M-3N1K-IJ5M-6K7L8H9I0J1M}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{J5EHK1J0-2O4M-3N1K-IJ5M-6K7L8H9I0J1M}.Release|Any CPU.Build.0 = Release|Any CPU
+
+		# Compatibility Tests
+		{K6FIL2K1-3P5N-4O2L-JK6N-7L8M9H0I1K2N}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{K6FIL2K1-3P5N-4O2L-JK6N-7L8M9H0I1K2N}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{K6FIL2K1-3P5N-4O2L-JK6N-7L8M9H0I1K2N}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{K6FIL2K1-3P5N-4O2L-JK6N-7L8M9H0I1K2N}.Release|Any CPU.Build.0 = Release|Any CPU
+
+		# Memory Tests
+		{L7GJM3L2-4Q6O-5P3M-KL7O-8M9N0H1J2L3O}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{L7GJM3L2-4Q6O-5P3M-KL7O-8M9N0H1J2L3O}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{L7GJM3L2-4Q6O-5P3M-KL7O-8M9N0H1J2L3O}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{L7GJM3L2-4Q6O-5P3M-KL7O-8M9N0H1J2L3O}.Release|Any CPU.Build.0 = Release|Any CPU
+
+		# Vdbe Tests
+		{O9JMP5O4-7T9R-8S6P-NO9R-1P2Q3I4O5P6Q}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{O9JMP5O4-7T9R-8S6P-NO9R-1P2Q3I4O5P6Q}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{O9JMP5O4-7T9R-8S6P-NO9R-1P2Q3I4O5P6Q}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{O9JMP5O4-7T9R-8S6P-NO9R-1P2Q3I4O5P6Q}.Release|Any CPU.Build.0 = Release|Any CPU
+
+		# Phase2 Integration Tests
+		{P0KNQ6P5-8U0S-9T7Q-OP0S-2Q3R4J5P6Q7R}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{P0KNQ6P5-8U0S-9T7Q-OP0S-2Q3R4J5P6Q7R}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{P0KNQ6P5-8U0S-9T7Q-OP0S-2Q3R4J5P6Q7R}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{P0KNQ6P5-8U0S-9T7Q-OP0S-2Q3R4J5P6Q7R}.Release|Any CPU.Build.0 = Release|Any CPU
+
+		# Performance Project
+		{Q1LOR7Q6-9V1T-0U8R-PQ1T-3R4S5K6Q7R8S}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{Q1LOR7Q6-9V1T-0U8R-PQ1T-3R4S5K6Q7R8S}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{Q1LOR7Q6-9V1T-0U8R-PQ1T-3R4S5K6Q7R8S}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{Q1LOR7Q6-9V1T-0U8R-PQ1T-3R4S5K6Q7R8S}.Release|Any CPU.Build.0 = Release|Any CPU
+
+		# Benchmarks
+		{M8HKN4M3-5R7P-6Q4N-LM8P-9N0O1H2K3M4P}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{M8HKN4M3-5R7P-6Q4N-LM8P-9N0O1H2K3M4P}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{M8HKN4M3-5R7P-6Q4N-LM8P-9N0O1H2K3M4P}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{M8HKN4M3-5R7P-6Q4N-LM8P-9N0O1H2K3M4P}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+
+	GlobalSection(NestedProjects) = preSolution
+		# Source Projects
+		{F1ADG7F6-8K9H-9J7G-EF1I-2G3H4E5F6H7I} = {A5D8B2A1-3F4C-4E2B-9A6D-7B8E9F0A1B2C}
+		{G2BEH8G7-9L1J-0K8H-FG2J-3H4I5F6G7I8J} = {A5D8B2A1-3F4C-4E2B-9A6D-7B8E9F0A1B2C}
+		{H3CFI9H8-0M2K-1L9I-GH3K-4I5J6G7H8I9K} = {A5D8B2A1-3F4C-4E2B-9A6D-7B8E9F0A1B2C}
+		{I4DGJ0I9-1N3L-2M0J-HI4L-5J6K7H8I9J0L} = {A5D8B2A1-3F4C-4E2B-9A6D-7B8E9F0A1B2C}
+		{Q1LOR7Q6-9V1T-0U8R-PQ1T-3R4S5K6Q7R8S} = {A5D8B2A1-3F4C-4E2B-9A6D-7B8E9F0A1B2C}
+
+		# Test Projects
+		{J5EHK1J0-2O4M-3N1K-IJ5M-6K7L8H9I0J1M} = {B6E9C3B2-4G5D-5F3C-AB7E-8C9F0A1B2C3D}
+		{K6FIL2K1-3P5N-4O2L-JK6N-7L8M9H0I1K2N} = {B6E9C3B2-4G5D-5F3C-AB7E-8C9F0A1B2C3D}
+		{L7GJM3L2-4Q6O-5P3M-KL7O-8M9N0H1J2L3O} = {B6E9C3B2-4G5D-5F3C-AB7E-8C9F0A1B2C3D}
+		{O9JMP5O4-7T9R-8S6P-NO9R-1P2Q3I4O5P6Q} = {B6E9C3B2-4G5D-5F3C-AB7E-8C9F0A1B2C3D}
+		{P0KNQ6P5-8U0S-9T7Q-OP0S-2Q3R4J5P6Q7R} = {B6E9C3B2-4G5D-5F3C-AB7E-8C9F0A1B2C3D}
+
+		# Benchmarks
+		{M8HKN4M3-5R7P-6Q4N-LM8P-9N0O1H2K3M4P} = {C7FAD4C3-5H6E-6G4D-BC8F-9D0G1B2C3D4E}
+	EndGlobalSection
+
+	GlobalSection(ExtensibilityGlobals) = preSolution
+		SolutionGuid = {B2345678-90AB-CDEF-1234-567890ABCDEF}
+	EndGlobalSection
+EndGlobal

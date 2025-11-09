@@ -1,0 +1,731 @@
+﻿name: Enhanced Performance Regression Testing and Alerting
+
+on:
+  push:
+    branches: [ main, develop, 'release/*' ]
+  pull_request:
+    branches: [ main, develop, 'release/*' ]
+  schedule:
+    # Run performance regression tests daily at 4 AM UTC
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      test_intensity:
+        description: 'Test intensity level'
+        required: false
+        default: 'comprehensive'
+        type: choice
+        options:
+          - 'quick'
+          - 'standard'
+          - 'comprehensive'
+      baseline_branch:
+        description: 'Baseline branch for comparison'
+        required: false
+        default: 'main'
+        type: string
+      alert_on_regression:
+        description: 'Alert on performance regression'
+        required: false
+        default: true
+        type: boolean
+
+env:
+  DOTNET_VERSION: '8.0.x'
+  SOLUTION_FILE: 'SharpQLite.sln'
+  TEST_INTENSITY: ${{ github.event.inputs.test_intensity || 'comprehensive' }}
+  BASELINE_BRANCH: ${{ github.event.inputs.baseline_branch || 'main' }}
+  ALERT_ON_REGRESSION: ${{ github.event.inputs.alert_on_regression == 'true' || github.event_name == 'schedule' }}
+  # Performance thresholds
+  MAX_PERFORMANCE_REGRESSION_PERCENT: 15  # Alert if performance degrades by >15%
+  MAX_MEMORY_REGRESSION_PERCENT: 20        # Alert if memory usage increases by >20%
+  MIN_THROUGHPUT_SAMPLES: 10               # Minimum samples for statistical significance
+
+jobs:
+  # Performance test configuration
+  performance-config:
+    name: Performance Test Configuration
+    runs-on: ubuntu-latest
+    outputs:
+      test_intensity: ${{ steps.config.outputs.test_intensity }}
+      baseline_branch: ${{ steps.config.outputs.baseline_branch }}
+      run_comprehensive: ${{ steps.config.outputs.run_comprehensive }}
+      should_alert: ${{ steps.config.outputs.should_alert }}
+      test_iterations: ${{ steps.config.outputs.test_iterations }}
+      warmup_iterations: ${{ steps.config.outputs.warmup_iterations }}
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Configure performance tests
+      id: config
+      run: |
+        TEST_INTENSITY="${{ env.TEST_INTENSITY }}"
+        BASELINE_BRANCH="${{ env.BASELINE_BRANCH }}"
+        SHOULD_ALERT="${{ env.ALERT_ON_REGRESSION }}"
+
+        # Adjust intensity based on event type
+        if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+          TEST_INTENSITY="standard"
+          SHOULD_ALERT="true"
+        elif [[ "${{ github.event_name }}" == "schedule" ]]; then
+          TEST_INTENSITY="comprehensive"
+          SHOULD_ALERT="true"
+        fi
+
+        # Determine test parameters based on intensity
+        case "$TEST_INTENSITY" in
+          "quick")
+            RUN_COMPREHENSIVE="false"
+            TEST_ITERATIONS="5"
+            WARMUP_ITERATIONS="2"
+            ;;
+          "standard")
+            RUN_COMPREHENSIVE="false"
+            TEST_ITERATIONS="15"
+            WARMUP_ITERATIONS="3"
+            ;;
+          "comprehensive")
+            RUN_COMPREHENSIVE="true"
+            TEST_ITERATIONS="25"
+            WARMUP_ITERATIONS="5"
+            ;;
+        esac
+
+        echo "test_intensity=$TEST_INTENSITY" >> $GITHUB_OUTPUT
+        echo "baseline_branch=$BASELINE_BRANCH" >> $GITHUB_OUTPUT
+        echo "run_comprehensive=$RUN_COMPREHENSIVE" >> $GITHUB_OUTPUT
+        echo "should_alert=$SHOULD_ALERT" >> $GITHUB_OUTPUT
+        echo "test_iterations=$TEST_ITERATIONS" >> $GITHUB_OUTPUT
+        echo "warmup_iterations=$WARMUP_ITERATIONS" >> $GITHUB_OUTPUT
+
+        echo "Performance test configuration:"
+        echo "  Intensity: $TEST_INTENSITY"
+        echo "  Baseline Branch: $BASELINE_BRANCH"
+        echo "  Comprehensive: $RUN_COMPREHENSIVE"
+        echo "  Alert on Regression: $SHOULD_ALERT"
+        echo "  Test Iterations: $TEST_ITERATIONS"
+        echo "  Warmup Iterations: $WARMUP_ITERATIONS"
+
+  # Performance benchmark matrix
+  performance-benchmarks:
+    name: Enhanced Performance Benchmarks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    needs: performance-config
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            runtime: linux-x64
+          - os: windows-latest
+            runtime: win-x64
+          - os: macos-latest
+            runtime: osx-x64
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0  # Get full history for baseline comparison
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Setup performance monitoring tools
+      run: |
+        echo "Setting up performance monitoring tools for ${{ matrix.os }}..."
+
+        if [[ "$RUNNER_OS" == "Linux" ]]; then
+          sudo apt-get update
+          sudo apt-get install -y \
+            perf \
+            linux-tools-generic \
+            linux-tools-$(uname -r) \
+            sysstat \
+            valgrind
+          pip3 install numpy pandas matplotlib seaborn scipy
+
+        elif [[ "$RUNNER_OS" == "Windows" ]]; then
+          choco install sysinternals --no-progress
+        fi
+
+    - name: Cache NuGet packages
+      uses: actions/cache@v4
+      with:
+        path: ~/.nuget/packages
+        key: ${{ runner.os }}-nuget-perf-${{ hashFiles('**/*.csproj', '**/*.props', '**/*.targets') }}
+        restore-keys: |
+          ${{ runner.os }}-nuget-
+
+    - name: Download baseline data
+      if: needs.performance-config.outputs.should_alert == 'true'
+      run: |
+        echo "Downloading baseline performance data..."
+
+        mkdir -p baseline-data
+
+        # Try to download baseline from the specified branch
+        if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+          echo "Downloading baseline from ${{ needs.performance-config.outputs.baseline_branch }} branch..."
+
+          # Use GitHub API to get baseline artifacts
+          BASELINE_URL="https://api.github.com/repos/${{ github.repository }}/actions/artifacts"
+          curl -s -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
+            "$BASELINE_URL" | \
+            jq -r '.artifacts[] | select(.name == "performance-baseline") | .archive_download_url' | \
+            head -1 | xargs -I {} curl -s -L -o baseline.zip {} || echo "No baseline found"
+
+          if [ -f baseline.zip ]; then
+            unzip -q baseline.zip -d baseline-data
+            echo "Baseline data downloaded successfully"
+          else
+            echo "No baseline data found - will establish new baseline"
+          fi
+        fi
+
+    - name: Restore dependencies
+      run: dotnet restore ${{ env.SOLUTION_FILE }} --locked-mode
+
+    - name: Build optimized release
+      run: |
+        echo "Building optimized release for performance testing..."
+
+        dotnet build ${{ env.SOLUTION_FILE }} \
+          --configuration Release \
+          --runtime ${{ matrix.runtime }} \
+          -p:Optimize=true \
+          -p:DebugType=None \
+          -p:DebugSymbols=false \
+          -p:PublishTrimmed=true \
+          -p:TieredCompilation=true \
+          -m:1
+
+    - name: Start performance monitoring
+      run: |
+        echo "Starting performance monitoring..."
+
+        mkdir -p performance-monitoring
+        MONITOR_INTERVAL=2
+
+        if [[ "$RUNNER_OS" == "Linux" ]]; then
+          # Start CPU and memory monitoring
+          (
+            while true; do
+              echo "$(date),$(top -bn1 | grep "Cpu(s)" | awk '{print $2}' | cut -d'%' -f1),$(free -m | awk 'NR==2{printf "%.2f", $3*100/$2}')" >> performance-monitoring/system-metrics.csv
+              sleep $MONITOR_INTERVAL
+            done
+          ) &
+          echo $! > performance-monitoring/monitor.pid
+        fi
+
+    - name: Run comprehensive benchmarks
+      run: |
+        echo "Running comprehensive performance benchmarks..."
+
+        cd benchmarks/SharpQLite.Benchmarks
+
+        # Configure benchmark parameters
+        BENCHMARK_CONFIG="-- --exporters json,html,brief,github,markdown \
+          --join \
+          --allCategories \
+          --allStatistics \
+          --maxIterationCount ${{ needs.performance-config.outputs.test_iterations }} \
+          --minIterationCount ${{ needs.performance_config.outputs.test_iterations }} \
+          --warmupCount ${{ needs.performance_config.outputs.warmup_iterations }} \
+          --iterationTime 500 \
+          --memoryRandomization \
+          --launchCount 3"
+
+        if [[ "${{ needs.performance_config.outputs.run_comprehensive }}" == "true" ]]; then
+          BENCHMARK_CONFIG="$BENCHMARK_CONFIG --filter '*'"
+        else
+          BENCHMARK_CONFIG="$BENCHMARK_CONFIG --filter 'CriticalPath|CoreOperations'"
+        fi
+
+        echo "Benchmark configuration: $BENCHMARK_CONFIG"
+
+        # Run benchmarks with detailed output
+        dotnet run --configuration Release --runtime ${{ matrix.runtime }} $BENCHMARK_CONFIG
+
+        # Copy results to parent directory
+        mkdir -p ../../performance-results
+        find . -name "BenchmarkDotNet.Artifacts" -type d | while read dir; do
+          if [[ -d "$dir" ]]; then
+            cp -r "$dir"/* ../../performance-results/ || true
+          fi
+        done
+
+    - name: Run memory profiling
+      run: |
+        echo "Running memory profiling..."
+
+        cd benchmarks/SharpQLite.Benchmarks
+
+        # Memory diagnostics
+        dotnet run --configuration Release --runtime ${{ matrix.runtime }} \
+          -- \
+          --memory-diagnoser \
+          --exporters json \
+          --filter 'MemoryIntensive|LargeDataset' \
+          --maxIterationCount 5
+
+        mkdir -p ../../performance-results/memory
+        find . -name "BenchmarkDotNet.Artifacts" -type d | while read dir; do
+          if [[ -d "$dir" ]]; then
+            cp -r "$dir"/* ../../performance-results/memory/ || true
+          fi
+        done
+
+    - name: Run threading and concurrency tests
+      run: |
+        echo "Running threading and concurrency tests..."
+
+        cd benchmarks/SharpQLite.Benchmarks
+
+        # Threading diagnostics
+        dotnet run --configuration Release --runtime ${{ matrix.runtime }} \
+          -- \
+          --threading-diagnoser \
+          --exporters json \
+          --filter 'Concurrency|MultiThreaded' \
+          --maxIterationCount 3
+
+        mkdir -p ../../performance-results/threading
+        find . -name "BenchmarkDotNet.Artifacts" -type d | while read dir; do
+          if [[ -d "$dir" ]]; then
+            cp -r "$dir"/* ../../performance-results/threading/ || true
+          fi
+        done
+
+    - name: Stop performance monitoring
+      if: always()
+      run: |
+        echo "Stopping performance monitoring..."
+
+        if [ -f performance-monitoring/monitor.pid ]; then
+          while read -r pid; do
+            if kill -0 "$pid" 2>/dev/null; then
+              kill "$pid"
+              echo "Stopped monitor process $pid"
+            fi
+          done < performance-monitoring/monitor.pid
+        fi
+
+    - name: Generate performance analysis
+      run: |
+        echo "Generating performance analysis..."
+
+        python3 << 'EOF'
+        import json
+        import pandas as pd
+        import numpy as np
+        import matplotlib.pyplot as plt
+        import os
+        from datetime import datetime
+
+        def analyze_performance_results():
+            # Create results directory
+            os.makedirs('performance-analysis', exist_ok=True)
+
+            # Load benchmark results
+            results = {}
+            for root, dirs, files in os.walk('performance-results'):
+                for file in files:
+                    if file.endswith('.json'):
+                        file_path = os.path.join(root, file)
+                        try:
+                            with open(file_path, 'r') as f:
+                                data = json.load(f)
+                                results[file] = data
+                        except Exception as e:
+                            print(f"Error loading {file_path}: {e}")
+
+            # Extract key metrics
+            benchmark_metrics = {}
+            for filename, data in results.items():
+                if 'Benchmarks' in data:
+                    for benchmark in data['Benchmarks']:
+                        name = benchmark.get('FullName', benchmark.get('Name', 'Unknown'))
+
+                        # Extract metrics
+                        metrics = {}
+                        if 'Statistics' in benchmark:
+                            stats = benchmark['Statistics']
+                            metrics['mean'] = stats.get('Mean', 0)
+                            metrics['median'] = stats.get('Median', 0)
+                            metrics['std_dev'] = stats.get('StandardDeviation', 0)
+                            metrics['min'] = stats.get('Min', 0)
+                            metrics['max'] = stats.get('Max', 0)
+                            metrics['operations_per_second'] = 1 / metrics['mean'] if metrics['mean'] > 0 else 0
+
+                        if 'Memory' in benchmark:
+                            memory = benchmark['Memory']
+                            metrics['gen0_collections'] = memory.get('Gen0Collections', 0)
+                            metrics['gen1_collections'] = memory.get('Gen1Collections', 0)
+                            metrics['gen2_collections'] = memory.get('Gen2Collections', 0)
+                            metrics['allocated_bytes'] = memory.get('AllocatedBytes', 0)
+
+                        benchmark_metrics[name] = metrics
+
+            # Load system monitoring data
+            system_metrics = None
+            if os.path.exists('performance-monitoring/system-metrics.csv'):
+                try:
+                    system_metrics = pd.read_csv('performance-monitoring/system-metrics.csv',
+                                               names=['timestamp', 'cpu_percent', 'memory_percent'])
+                except Exception as e:
+                    print(f"Error loading system metrics: {e}")
+
+            # Generate analysis report
+            analysis = {
+                'timestamp': datetime.now().isoformat(),
+                'platform': os.name,
+                'benchmark_count': len(benchmark_metrics),
+                'benchmarks': benchmark_metrics,
+                'system_metrics': system_metrics.to_dict('records') if system_metrics is not None else None
+            }
+
+            # Save analysis
+            with open('performance-analysis/performance-analysis.json', 'w') as f:
+                json.dump(analysis, f, indent=2)
+
+            print(f"Performance analysis completed with {len(benchmark_metrics)} benchmarks")
+            return analysis
+
+        if __name__ == "__main__":
+            analyze_performance_results()
+        EOF
+
+    - name: Performance regression analysis
+      if: needs.performance-config.outputs.should_alert == 'true'
+      run: |
+        echo "Running performance regression analysis..."
+
+        python3 << 'EOF'
+        import json
+        import os
+        from datetime import datetime
+
+        def compare_with_baseline():
+            # Load current results
+            current_results = None
+            if os.path.exists('performance-analysis/performance-analysis.json'):
+                with open('performance-analysis/performance-analysis.json', 'r') as f:
+                    current_results = json.load(f)
+
+            # Load baseline results
+            baseline_results = None
+            baseline_files = [
+                'baseline-data/performance-analysis.json',
+                'baseline-data/benchmark-results.json'
+            ]
+
+            for file in baseline_files:
+                if os.path.exists(file):
+                    try:
+                        with open(file, 'r') as f:
+                            baseline_results = json.load(f)
+                        break
+                    except Exception as e:
+                        print(f"Error loading baseline {file}: {e}")
+
+            if not current_results or not baseline_results:
+                print("Cannot perform comparison - missing data")
+                return None
+
+            # Compare benchmarks
+            current_benchmarks = current_results.get('benchmarks', {})
+            baseline_benchmarks = baseline_results.get('benchmarks', {})
+
+            comparison_results = {
+                'comparison_timestamp': datetime.now().isoformat(),
+                'baseline_timestamp': baseline_results.get('timestamp', 'Unknown'),
+                'current_timestamp': current_results.get('timestamp', 'Unknown'),
+                'benchmarks_compared': 0,
+                'performance_regressions': [],
+                'performance_improvements': [],
+                'unchanged_performance': [],
+                'summary': {
+                    'regressions': 0,
+                    'improvements': 0,
+                    'unchanged': 0,
+                    'max_regression_percent': 0,
+                    'max_improvement_percent': 0
+                }
+            }
+
+            # Compare each benchmark
+            for benchmark_name, current_metrics in current_benchmarks.items():
+                if benchmark_name in baseline_benchmarks:
+                    baseline_metrics = baseline_benchmarks[benchmark_name]
+
+                    # Compare mean execution time
+                    current_mean = current_metrics.get('mean', 0)
+                    baseline_mean = baseline_metrics.get('mean', 0)
+
+                    if baseline_mean > 0 and current_mean > 0:
+                        percent_change = ((current_mean - baseline_mean) / baseline_mean) * 100
+                        regression_threshold = float(os.getenv('MAX_PERFORMANCE_REGRESSION_PERCENT', 15))
+
+                        comparison = {
+                            'benchmark': benchmark_name,
+                            'current_mean': current_mean,
+                            'baseline_mean': baseline_mean,
+                            'percent_change': percent_change,
+                            'absolute_change': current_mean - baseline_mean,
+                            'regression': percent_change > regression_threshold
+                        }
+
+                        # Compare memory usage
+                        current_memory = current_metrics.get('allocated_bytes', 0)
+                        baseline_memory = baseline_metrics.get('allocated_bytes', 0)
+
+                        if baseline_memory > 0 and current_memory > 0:
+                            memory_percent_change = ((current_memory - baseline_memory) / baseline_memory) * 100
+                            memory_threshold = float(os.getenv('MAX_MEMORY_REGRESSION_PERCENT', 20))
+                            comparison['memory_percent_change'] = memory_percent_change
+                            comparison['memory_regression'] = memory_percent_change > memory_threshold
+
+                        comparison_results['benchmarks_compared'] += 1
+
+                        if comparison['regression'] or comparison.get('memory_regression', False):
+                            comparison_results['performance_regressions'].append(comparison)
+                            comparison_results['summary']['regressions'] += 1
+
+                            # Update max regression
+                            if percent_change > comparison_results['summary']['max_regression_percent']:
+                                comparison_results['summary']['max_regression_percent'] = percent_change
+
+                        elif percent_change < -5:  # More than 5% improvement
+                            comparison_results['performance_improvements'].append(comparison)
+                            comparison_results['summary']['improvements'] += 1
+
+                            # Update max improvement
+                            if percent_change < comparison_results['summary']['max_improvement_percent']:
+                                comparison_results['summary']['max_improvement_percent'] = percent_change
+                        else:
+                            comparison_results['unchanged_performance'].append(comparison)
+                            comparison_results['summary']['unchanged'] += 1
+
+            # Save comparison results
+            with open('performance-analysis/baseline-comparison.json', 'w') as f:
+                json.dump(comparison_results, f, indent=2)
+
+            # Print summary
+            summary = comparison_results['summary']
+            print(f"Baseline comparison completed:")
+            print(f"  Benchmarks compared: {comparison_results['benchmarks_compared']}")
+            print(f"  Regressions: {summary['regressions']}")
+            print(f"  Improvements: {summary['improvements']}")
+            print(f"  Unchanged: {summary['unchanged']}")
+            print(f"  Max regression: {summary['max_regression_percent']:.2f}%")
+            print(f"  Max improvement: {summary['max_improvement_percent']:.2f}%")
+
+            return comparison_results
+
+        if __name__ == "__main__":
+            compare_with_baseline()
+        EOF
+
+    - name: Performance alert check
+      run: |
+        echo "Checking for performance alerts..."
+
+        # Load analysis results
+        if [ -f "performance-analysis/baseline-comparison.json" ]; then
+          REGRESSIONS=$(python3 -c "import json; print(len(json.load(open('performance-analysis/baseline-comparison.json'))['performance_regressions']))")
+          MAX_REGRESSION=$(python3 -c "import json; print(json.load(open('performance-analysis/baseline-comparison.json'))['summary']['max_regression_percent'])")
+
+          echo "Performance Alert Status:"
+          echo "  Regressions: $REGRESSIONS"
+          echo "  Max Regression: $MAX_REGRESSION%"
+
+          # Determine if build should fail
+          if [ "$REGRESSIONS" -gt 5 ] || [ "$MAX_REGRESSION" -gt ${{ env.MAX_PERFORMANCE_REGRESSION_PERCENT }} ]; then
+            echo "❌ PERFORMANCE GATE FAILED: Significant performance regressions detected"
+            echo "Immediate review and fix required before merge"
+            exit 1
+          elif [ "$REGRESSIONS" -gt 0 ]; then
+            echo "⚠️ PERFORMANCE WARNING: Performance regressions detected"
+            echo "Review recommended before merge"
+          else
+            echo "✅ Performance validation passed"
+          fi
+        else
+          echo "ℹ️ Performance baseline comparison not available - no regression analysis performed"
+        fi
+
+    - name: Upload benchmark results
+      uses: actions/upload-artifact@v4
+      with:
+        name: performance-results-${{ matrix.os }}
+        path: |
+          performance-results/
+          performance-analysis/
+          performance-monitoring/
+          baseline-data/
+        retention-days: 30
+
+  # Memory leak detection
+  memory-leak-detection:
+    name: Memory Leak Detection
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Install profiling tools
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y valgrind
+
+    - name: Build Debug
+      run: dotnet build ${{ env.SOLUTION_FILE }} --configuration Debug
+
+    - name: Run memory leak detection
+      run: |
+        mkdir -p memory-results
+        
+        # Run tests with valgrind
+        timeout 600 valgrind \
+          --tool=memcheck \
+          --leak-check=full \
+          --show-leak-kinds=all \
+          --track-origins=yes \
+          --log-file=memory-results/valgrind.log \
+          --error-exitcode=1 \
+          dotnet test tests/SharpQLite.Tests --configuration Debug \
+            --filter "Category=MemoryLeak" || true
+        
+        # Analyze valgrind results
+        if grep -q "definitely lost: [1-9]" memory-results/valgrind.log; then
+          echo "::error::Memory leaks detected"
+          grep "definitely lost" memory-results/valgrind.log
+        fi
+
+    - name: Upload memory leak report
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: memory-leak-report
+        path: memory-results/
+        retention-days: 30
+
+  # Performance regression analysis
+  performance-analysis:
+    name: Performance Regression Analysis
+    runs-on: ubuntu-latest
+    needs: [performance-benchmarks]
+    if: always()
+    
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Download all performance results
+      uses: actions/download-artifact@v4
+      with:
+        path: all-results/
+        merge-multiple: true
+
+    - name: Analyze performance trends
+      run: |
+        echo "# Performance Regression Analysis" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        
+        # Check each platform's results
+        for platform in ubuntu-latest windows-latest macos-latest; do
+          if [[ -f "all-results/performance-results-$platform/results.json" ]]; then
+            echo "## $platform Results" >> $GITHUB_STEP_SUMMARY
+            echo "✅ Benchmarks completed successfully" >> $GITHUB_STEP_SUMMARY
+            
+            # Check for regressions
+            if [[ -f "all-results/performance-results-$platform/performance-alerts.md" ]]; then
+              if grep -q "regression" "all-results/performance-results-$platform/performance-alerts.md"; then
+                echo "⚠️ Performance regressions detected" >> $GITHUB_STEP_SUMMARY
+              else
+                echo "✅ No performance regressions" >> $GITHUB_STEP_SUMMARY
+              fi
+            fi
+            echo "" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "## $platform Results" >> $GITHUB_STEP_SUMMARY
+            echo "❌ No results found" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+          fi
+        done
+
+    - name: Create performance summary
+      run: |
+        # Create comprehensive performance summary
+        cat > performance-summary.md << EOF
+        # Performance Test Summary
+        
+        **Generated:** $(date -u +"%Y-%m-%d %H:%M:%S UTC")
+        **Commit:** ${{ github.sha }}
+        **Branch:** ${{ github.ref_name }}
+        
+        ## Platform Results
+        
+        EOF
+        
+        for platform in ubuntu-latest windows-latest macos-latest; do
+          echo "### $platform" >> performance-summary.md
+          if [[ -f "all-results/performance-results-$platform/results.json" ]]; then
+            echo "✅ Benchmarks completed" >> performance-summary.md
+            if [[ -f "all-results/performance-results-$platform/summary.md" ]]; then
+              echo "" >> performance-summary.md
+              cat "all-results/performance-results-$platform/summary.md" >> performance-summary.md
+            fi
+          else
+            echo "❌ No results available" >> performance-summary.md
+          fi
+          echo "" >> performance-summary.md
+        done
+        
+        echo "Performance summary created"
+
+    - name: Upload performance summary
+      uses: actions/upload-artifact@v4
+      with:
+        name: performance-summary
+        path: performance-summary.md
+        retention-days: 30
+
+    - name: Update performance baseline
+      if: github.ref == 'refs/heads/main'
+      run: |
+        # Update baseline cache only on main branch
+        echo "Updating performance baseline for main branch"
+        
+        # Save results as baseline for future comparisons
+        for platform in ubuntu-latest windows-latest macos-latest; do
+          if [[ -f "all-results/performance-results-$platform/results.json" ]]; then
+            mkdir -p ~/benchmark-cache/baseline-$platform
+            cp all-results/performance-results-$platform/* ~/benchmark-cache/baseline-$platform/ || true
+          fi
+        done
+
+  # Performance notification
+  performance-notification:
+    name: Performance Notification
+    runs-on: ubuntu-latest
+    needs: [performance-analysis]
+    if: failure() && github.event_name == 'pull_request'
+    
+    steps:
+    - name: Notify performance regression
+      run: |
+        echo "::error::Performance tests failed or regressions detected"
+        echo "Please review the performance test results and address any issues before merging."

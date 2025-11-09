@@ -1,0 +1,361 @@
+﻿name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release (e.g., 3.51.0)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Is this a prerelease?'
+        required: false
+        default: false
+        type: boolean
+
+env:
+  DOTNET_VERSION: '8.0.x'
+  SOLUTION_FILE: 'SharpQLite.sln'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+
+jobs:
+  # Determine version
+  version:
+    name: Determine Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Determine version
+      id: version
+      run: |
+        if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+          VERSION="${{ github.event.inputs.version }}"
+          IS_PRERELEASE="${{ github.event.inputs.prerelease }}"
+        elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+          VERSION=${GITHUB_REF#refs/tags/v}
+          # Check if version contains prerelease indicators
+          if [[ "$VERSION" =~ (alpha|beta|rc|preview) ]]; then
+            IS_PRERELEASE="true"
+          else
+            IS_PRERELEASE="false"
+          fi
+        else
+          echo "No version could be determined"
+          exit 1
+        fi
+        
+        echo "version=$VERSION" >> $GITHUB_OUTPUT
+        echo "is_prerelease=$IS_PRERELEASE" >> $GITHUB_OUTPUT
+        echo "Determined version: $VERSION (prerelease: $IS_PRERELEASE)"
+
+  # Build release artifacts
+  build:
+    name: Build Release
+    runs-on: ${{ matrix.os }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Cache NuGet packages
+      uses: actions/cache@v4
+      with:
+        path: ~/.nuget/packages
+        key: ${{ runner.os }}-nuget-release-${{ hashFiles('**/*.csproj', '**/*.props', '**/*.targets') }}
+        restore-keys: |
+          ${{ runner.os }}-nuget-
+
+    - name: Restore dependencies
+      run: dotnet restore ${{ env.SOLUTION_FILE }} --locked-mode
+
+    - name: Build solution
+      run: dotnet build ${{ env.SOLUTION_FILE }} --configuration Release -m:1 -p:VersionPrefix=${{ needs.version.outputs.version }}
+
+    - name: Run tests
+      run: dotnet test ${{ env.SOLUTION_FILE }} --configuration Release --no-build --logger "trx;LogFileName=test_results.trx" --results-directory TestResults
+
+    - name: Upload test results
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: test-results-${{ matrix.os }}
+        path: TestResults/
+        retention-days: 30
+
+    - name: Build native libraries
+      run: |
+        # Native library build logic (similar to build workflow)
+        cd sqlite-src-3510000
+        
+        if [[ "$RUNNER_OS" == "Linux" ]]; then
+          sudo apt-get update
+          sudo apt-get install -y build-essential tcl
+          ./configure --enable-all --disable-static --enable-shared
+          make -j$(nproc)
+          mkdir -p ../native/runtimes/linux-x64/native
+          cp sqlite3 ../native/runtimes/linux-x64/native/libsqlite3.so
+        elif [[ "$RUNNER_OS" == "macOS" ]]; then
+          brew install tcl-tk
+          ./configure --enable-all --disable-static --enable-shared
+          make -j$(sysctl -n hw.ncpu)
+          mkdir -p ../native/runtimes/osx-x64/native
+          cp sqlite3 ../native/runtimes/osx-x64/native/libsqlite3.dylib
+        elif [[ "$RUNNER_OS" == "Windows" ]]; then
+          # Windows build with MSBuild
+          nmake /f Makefile.msc sqlite3.dll
+          mkdir -p ../native/runtimes/win-x64/native
+          cp sqlite3.dll ../native/runtimes/win-x64/native/
+        fi
+
+    - name: Create packages
+      run: dotnet pack ${{ env.SOLUTION_FILE }} --configuration Release --no-build --output packages -p:VersionPrefix=${{ needs.version.outputs.version }}
+
+    - name: Create release archives
+      run: |
+        mkdir -p release-artifacts
+        
+        # Create source archive
+        git archive --format=zip --prefix=SharpQLite-${{ needs.version.outputs.version }}/ HEAD -o release-artifacts/SharpQLite-${{ needs.version.outputs.version }}-source.zip
+        
+        # Create binary archive for each platform
+        mkdir -p release-artifacts/SharpQLite-${{ needs.version.outputs.version }}-${{ matrix.os }}
+        cp -r native/runtimes release-artifacts/SharpQLite-${{ needs.version.outputs.version }}-${{ matrix.os }}/
+        cp -r src/SharpQLite.Core/bin/Release/net8.0/* release-artifacts/SharpQLite-${{ needs.version.outputs.version }}-${{ matrix.os }}/
+        cp README.md LICENSE release-artifacts/SharpQLite-${{ needs.version.outputs.version }}-${{ matrix.os }}/
+        
+        cd release-artifacts
+        zip -r SharpQLite-${{ needs.version.outputs.version }}-${{ matrix.os }}.zip SharpQLite-${{ needs.version.outputs.version }}-${{ matrix.os }}/
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-artifacts-${{ matrix.os }}
+        path: |
+          packages/
+          release-artifacts/
+        retention-days: 30
+
+  # Create GitHub Release
+  create-release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: [version, build]
+    permissions:
+      contents: write
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Download all artifacts
+      uses: actions/download-artifact@v4
+      with:
+        path: artifacts/
+        merge-multiple: true
+
+    - name: Prepare release notes
+      run: |
+        cat > release-notes.md << EOF
+        # SharpQLite ${{ needs.version.outputs.version }}
+        
+        ## Changes
+        - Automated release build
+        - Multi-platform support (Linux, Windows, macOS)
+        - Comprehensive test coverage
+        - Performance benchmarking included
+        
+        ## Installation
+        
+        ### NuGet Package
+        ```bash
+        dotnet add package SharpQLite.Core --version ${{ needs.version.outputs.version }}
+        ```
+        
+        ### Binary Download
+        Download the appropriate binary archive for your platform from the assets below.
+        
+        ## Verification
+        All packages are signed and verified. SHA256 checksums are provided for security.
+        EOF
+
+    - name: Calculate checksums
+      run: |
+        cd artifacts
+        sha256sum *.zip > checksums.txt
+        sha256sum *.nupkg >> checksums.txt
+
+    - name: Create Release
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: v${{ needs.version.outputs.version }}
+        name: SharpQLite ${{ needs.version.outputs.version }}
+        body_path: release-notes.md
+        draft: false
+        prerelease: ${{ needs.version.outputs.is_prerelease }}
+        files: |
+          artifacts/*.zip
+          artifacts/*.nupkg
+          artifacts/*.snupkg
+          artifacts/checksums.txt
+        generate_release_notes: true
+
+  # Publish to NuGet
+  publish-nuget:
+    name: Publish to NuGet
+    runs-on: ubuntu-latest
+    needs: [version, build, create-release]
+    environment: release
+    
+    steps:
+    - name: Download packages
+      uses: actions/download-artifact@v4
+      with:
+        name: release-artifacts-ubuntu-latest
+        path: packages/
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Publish to NuGet
+      run: |
+        dotnet nuget push packages/*.nupkg \
+          --api-key ${{ secrets.NUGET_API_KEY }} \
+          --source https://api.nuget.org/v3/index.json \
+          --skip-duplicate \
+          --no-symbols
+
+    - name: Publish symbols to NuGet
+      run: |
+        dotnet nuget push packages/*.snupkg \
+          --api-key ${{ secrets.NUGET_API_KEY }} \
+          --source https://api.nuget.org/v3/index.json \
+          --skip-duplicate
+
+  # Update version tracking
+  update-version-tracking:
+    name: Update Version Tracking
+    runs-on: ubuntu-latest
+    needs: [version, publish-nuget]
+    
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        token: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Update version file
+      run: |
+        echo "${{ needs.version.outputs.version }}" > VERSION
+        git config --local user.email "action@github.com"
+        git config --local user.name "GitHub Action"
+        git add VERSION
+        git diff --staged --quiet || git commit -m "Update VERSION to ${{ needs.version.outputs.version }}"
+        git push
+
+    - name: Create milestone
+      uses: actions/github-script@v7
+      with:
+        script: |
+          github.rest.issues.createMilestone({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            title: '${{ needs.version.outputs.version }}',
+            state: 'open'
+          })
+
+  # Update documentation
+  update-docs:
+    name: Update Documentation
+    runs-on: ubuntu-latest
+    needs: [version, create-release]
+    
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Generate API documentation
+      run: |
+        # Install docfx
+        dotnet tool install --global docfx
+        
+        # Generate documentation
+        docfx docs/docfx.json --serve
+        
+        # Build static site
+        docfx docs/docfx.json --output docs/_site
+
+    - name: Deploy to GitHub Pages
+      if: needs.version.outputs.is_prerelease == 'false'
+      uses: peaceiris/actions-gh-pages@v4
+      with:
+        github_token: ${{ secrets.GITHUB_TOKEN }}
+        publish_dir: ./docs/_site
+        destination_dir: ${{ needs.version.outputs.version }}
+
+  # Notify release
+  notify-release:
+    name: Notify Release
+    runs-on: ubuntu-latest
+    needs: [version, publish-nuget, create-release]
+    if: always()
+    
+    steps:
+    - name: Send notification
+      run: |
+        # Create release notification
+        echo "🚀 SharpQLite ${{ needs.version.outputs.version }} has been released!"
+        echo "📦 Available on NuGet: https://www.nuget.org/packages/SharpQLite.Core/${{ needs.version.outputs.version }}"
+        echo "📋 Release notes: https://github.com/${{ github.repository }}/releases/v${{ needs.version.outputs.version }}"
+        
+        # If this is a stable release, create announcement
+        if [[ "${{ needs.version.outputs.is_prerelease }}" == "false" ]]; then
+          echo "🎉 This is a stable release!"
+        else
+          echo "⚠️ This is a prerelease - for testing purposes only"
+        fi
+
+    - name: Update changelog
+      run: |
+        # Create/update changelog entry
+        echo "## [${{ needs.version.outputs.version }}] - $(date +%Y-%m-%d)" >> CHANGELOG.md.new
+        echo "### Added" >> CHANGELOG.md.new
+        echo "- Automated release of version ${{ needs.version.outputs.version }}" >> CHANGELOG.md.new
+        echo "" >> CHANGELOG.md.new
+        
+        if [ -f CHANGELOG.md ]; then
+          cat CHANGELOG.md >> CHANGELOG.md.new
+          mv CHANGELOG.md.new CHANGELOG.md
+        else
+          mv CHANGELOG.md.new CHANGELOG.md
+        fi

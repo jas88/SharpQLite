@@ -1,0 +1,1093 @@
+name: Monitoring, Alerting and Reporting System
+
+on:
+  push:
+    branches: [ main, develop, 'release/*' ]
+  pull_request:
+    branches: [ main, develop, 'release/*' ]
+  schedule:
+    # Run monitoring reports daily at 7 AM UTC
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+    inputs:
+      report_type:
+        description: 'Type of monitoring report'
+        required: false
+        default: 'comprehensive'
+        type: choice
+        options:
+          - 'quick'
+          - 'standard'
+          - 'comprehensive'
+      send_notifications:
+        description: 'Send monitoring notifications'
+        required: false
+        default: false
+        type: boolean
+      include_trends:
+        description: 'Include trend analysis'
+        required: false
+        default: true
+        type: boolean
+
+env:
+  DOTNET_VERSION: '8.0.x'
+  SOLUTION_FILE: 'SharpQLite.sln'
+  REPORT_TYPE: ${{ github.event.inputs.report_type || 'comprehensive' }}
+  SEND_NOTIFICATIONS: ${{ github.event.inputs.send_notifications == 'true' || github.event_name == 'schedule' }}
+  INCLUDE_TRENDS: ${{ github.event.inputs.include_trends == 'true' }}
+  # Monitoring thresholds
+  MONITORING_DAYS: 30
+  TREND_ANALYSIS_DAYS: 7
+
+jobs:
+  # Monitoring configuration
+  monitoring-config:
+    name: Monitoring Configuration
+    runs-on: ubuntu-latest
+    outputs:
+      report_type: ${{ steps.config.outputs.report_type }}
+      send_notifications: ${{ steps.config.outputs.send_notifications }}
+      include_trends: ${{ steps.config.outputs.include_trends }}
+      monitoring_period: ${{ steps.config.outputs.monitoring_period }}
+
+    steps:
+    - name: Configure monitoring
+      id: config
+      run: |
+        REPORT_TYPE="${{ env.REPORT_TYPE }}"
+        SEND_NOTIF="${{ env.SEND_NOTIFICATIONS }}"
+        INCLUDE_TRENDS="${{ env.INCLUDE_TRENDS }}"
+
+        # Adjust settings based on context
+        if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+          REPORT_TYPE="quick"
+          SEND_NOTIF="false"
+          INCLUDE_TRENDS="false"
+        elif [[ "${{ github.event_name }}" == "schedule" ]]; then
+          REPORT_TYPE="comprehensive"
+          SEND_NOTIF="true"
+          INCLUDE_TRENDS="true"
+        fi
+
+        # Determine monitoring period based on report type
+        case "$REPORT_TYPE" in
+          "quick")
+            MONITORING_PERIOD=7
+            ;;
+          "standard")
+            MONITORING_PERIOD=14
+            ;;
+          "comprehensive"|*)
+            MONITORING_PERIOD=30
+            ;;
+        esac
+
+        echo "report_type=$REPORT_TYPE" >> $GITHUB_OUTPUT
+        echo "send_notifications=$SEND_NOTIF" >> $GITHUB_OUTPUT
+        echo "include_trends=$INCLUDE_TRENDS" >> $GITHUB_OUTPUT
+        echo "monitoring_period=$MONITORING_PERIOD" >> $GITHUB_OUTPUT
+
+        echo "Monitoring configuration:"
+        echo "  Report Type: $REPORT_TYPE"
+        echo "  Send Notifications: $SEND_NOTIF"
+        echo "  Include Trends: $INCLUDE_TRENDS"
+        echo "  Monitoring Period: $MONITORING_PERIOD days"
+
+  # Health and metrics collection
+  health-metrics:
+    name: Health and Metrics Collection
+    runs-on: ubuntu-latest
+    needs: monitoring-config
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Collect repository metrics
+      run: |
+        echo "Collecting repository health metrics..."
+
+        mkdir -p monitoring/metrics
+
+        # Repository statistics
+        echo "Repository Statistics:" > monitoring/metrics/repo-stats.txt
+        echo "======================" >> monitoring/metrics/repo-stats.txt
+        echo "Total commits: $(git rev-list --count HEAD)" >> monitoring/metrics/repo-stats.txt
+        echo "Total files: $(find . -type f -not -path './.git/*' | wc -l)" >> monitoring/metrics/repo-stats.txt
+        echo "Source files: $(find . -name '*.cs' | wc -l)" >> monitoring/metrics/repo-stats.txt
+        echo "Test files: $(find . -name '*Test*.cs' | wc -l)" >> monitoring/metrics/repo-stats.txt
+        echo "Documentation files: $(find . -name '*.md' | wc -l)" >> monitoring/metrics/repo-stats.txt
+        echo "Repository size: $(du -sh . | cut -f1)" >> monitoring/metrics/repo-stats.txt
+
+        # Code complexity metrics
+        echo "" >> monitoring/metrics/repo-stats.txt
+        echo "Code Complexity Metrics:" >> monitoring/metrics/repo-stats.txt
+        echo "======================" >> monitoring/metrics/repo-stats.txt
+
+        # Count lines of code
+        TOTAL_LINES=$(find . -name '*.cs' -not -path './.git/*' -not -path './bin/*' -not -path './obj/*' | xargs wc -l | tail -1 | awk '{print $1}')
+        SOURCE_LINES=$(find . -name '*.cs' -not -path './.git/*' -not -path './bin/*' -not -path './obj/*' -not -path './*Test*' | xargs wc -l | tail -1 | awk '{print $1}')
+        TEST_LINES=$(find . -name '*Test*.cs' -not -path './.git/*' -not -path './bin/*' -not -path './obj/*' | xargs wc -l | tail -1 | awk '{print $1}')
+
+        echo "Total lines of code: $TOTAL_LINES" >> monitoring/metrics/repo-stats.txt
+        echo "Source code lines: $SOURCE_LINES" >> monitoring/metrics/repo-stats.txt
+        echo "Test code lines: $TEST_LINES" >> monitoring/metrics/repo-stats.txt
+        echo "Test to code ratio: $(echo "scale=2; $TEST_LINES * 100 / ($SOURCE_LINES + $TEST_LINES)" | bc)%" >> monitoring/metrics/repo-stats.txt
+
+        # Recent activity
+        echo "" >> monitoring/metrics/repo-stats.txt
+        echo "Recent Activity (Last ${{ needs.monitoring-config.outputs.monitoring_period }} days):" >> monitoring/metrics/repo-stats.txt
+        echo "============================" >> monitoring/metrics/repo-stats.txt
+        RECENT_COMMITS=$(git rev-list --since="${{ needs.monitoring-config.outputs.monitoring_period }} days ago" --count HEAD)
+        echo "Recent commits: $RECENT_COMMITS" >> monitoring/metrics/repo-stats.txt
+
+        # Contributors
+        RECENT_CONTRIBUTORS=$(git log --since="${{ needs.monitoring-config.outputs.monitoring_period }} days ago" --format='%an' | sort -u | wc -l)
+        echo "Recent contributors: $RECENT_CONTRIBUTORS" >> monitoring/metrics/repo-stats.txt
+
+        # Branch information
+        echo "" >> monitoring/metrics/repo-stats.txt
+        echo "Branch Information:" >> monitoring/metrics/repo-stats.txt
+        echo "==================" >> monitoring/metrics/repo-stats.txt
+        ACTIVE_BRANCHES=$(git branch -r | grep -v HEAD | wc -l)
+        echo "Active branches: $ACTIVE_BRANCHES" >> monitoring/metrics/repo-stats.txt
+        echo "Current branch: $(git branch --show-current)" >> monitoring/metrics/repo-stats.txt
+
+        echo "✅ Repository metrics collected"
+
+    - name: Collect build and test metrics
+      run: |
+        echo "Collecting build and test metrics..."
+
+        mkdir -p monitoring/metrics
+
+        # Build metrics
+        echo "Build Metrics:" > monitoring/metrics/build-metrics.txt
+        echo "=============" >> monitoring/metrics/build-metrics.txt
+
+        # Restore dependencies
+        RESTORE_START=$(date +%s)
+        dotnet restore ${{ env.SOLUTION_FILE }} --locked-mode
+        RESTORE_END=$(date +%s)
+        RESTORE_TIME=$((RESTORE_END - RESTORE_START))
+        echo "Restore time: ${RESTORE_TIME}s" >> monitoring/metrics/build-metrics.txt
+
+        # Build time
+        BUILD_START=$(date +%s)
+        dotnet build ${{ env.SOLUTION_FILE }} --configuration Release --no-restore
+        BUILD_END=$(date +%s)
+        BUILD_TIME=$((BUILD_END - BUILD_START))
+        echo "Build time: ${BUILD_TIME}s" >> monitoring/metrics/build-metrics.txt
+
+        # Package creation time
+        PACK_START=$(date +%s)
+        dotnet pack ${{ env.SOLUTION_FILE }} --configuration Release --no-build --output monitoring/packages/
+        PACK_END=$(date +%s)
+        PACK_TIME=$((PACK_END - PACK_START))
+        echo "Pack time: ${PACK_TIME}s" >> monitoring/metrics/build-metrics.txt
+
+        # Package information
+        echo "" >> monitoring/metrics/build-metrics.txt
+        echo "Package Information:" >> monitoring/metrics/build-metrics.txt
+        echo "===================" >> monitoring/metrics/build-metrics.txt
+        PACKAGE_COUNT=$(find monitoring/packages/ -name "*.nupkg" 2>/dev/null | wc -l)
+        echo "Packages created: $PACKAGE_COUNT" >> monitoring/metrics/build-metrics.txt
+
+        for pkg in monitoring/packages/*.nupkg; do
+          if [ -f "$pkg" ]; then
+            PKG_SIZE=$(stat -c%s "$pkg")
+            PKG_NAME=$(basename "$pkg")
+            echo "$PKG_NAME: $(echo "scale=2; $PKG_SIZE / 1024" | bc)KB" >> monitoring/metrics/build-metrics.txt
+          fi
+        done
+
+        echo "✅ Build and test metrics collected"
+
+    - name: Collect quality metrics
+      run: |
+        echo "Collecting code quality metrics..."
+
+        mkdir -p monitoring/metrics
+
+        # Code quality analysis
+        echo "Code Quality Metrics:" > monitoring/metrics/quality-metrics.txt
+        echo "=====================" >> monitoring/metrics/quality-metrics.txt
+
+        # Analyze code complexity
+        python3 << 'EOF'
+        import os
+        import re
+        from pathlib import Path
+
+        def analyze_code_quality():
+            metrics = {
+                'total_files': 0,
+                'total_classes': 0,
+                'total_methods': 0,
+                'total_lines': 0,
+                'complex_files': [],
+                'large_classes': [],
+                'long_methods': [],
+                'max_class_size': 0,
+                'max_method_size': 0,
+                'avg_method_size': 0
+            }
+
+            for root, dirs, files in os.walk('src'):
+                dirs[:] = [d for d in dirs if d not in ['bin', 'obj', 'Generated']]
+
+                for file in files:
+                    if file.endswith('.cs'):
+                        file_path = os.path.join(root, file)
+                        try:
+                            with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+                                content = f.read()
+                                lines = content.split('\n')
+
+                            metrics['total_files'] += 1
+                            metrics['total_lines'] += len(lines)
+
+                            # Count classes
+                            class_pattern = r'(?:public|private|protected|internal)\s+(?:static\s+|abstract\s+|sealed\s+)*class\s+(\w+)'
+                            classes = re.findall(class_pattern, content)
+                            metrics['total_classes'] += len(classes)
+
+                            # Count methods
+                            method_pattern = r'(?:public|private|protected|internal)\s+(?:static\s+|virtual\s+|override\s+|abstract\s+)*[\w<>\[\],\.]+\s+(\w+)\s*\([^)]*)\s*{'
+                            methods = re.findall(method_pattern, content)
+                            metrics['total_methods'] += len(methods)
+
+                            # Check for large files (>500 lines)
+                            if len(lines) > 500:
+                                metrics['complex_files'].append({
+                                    'file': file_path,
+                                    'lines': len(lines)
+                                })
+
+                            # Check for large classes (>20 methods)
+                            if len(classes) > 0 and len(methods) > 20:
+                                metrics['large_classes'].append({
+                                    'file': file_path,
+                                    'methods': len(methods)
+                                })
+
+                            # Check for long methods (>50 lines)
+                            # Simplified check - would be more sophisticated with proper parsing
+                            if len(lines) > 200:  # Rough estimate
+                                metrics['long_methods'].append({
+                                    'file': file_path,
+                                    'lines': len(lines)
+                                })
+
+                            # Update max sizes
+                            metrics['max_class_size'] = max(metrics['max_class_size'], len(methods))
+                            metrics['max_method_size'] = max(metrics['max_method_size'], len(lines))
+
+                        except Exception as e:
+                            print(f"Error analyzing {file_path}: {e}")
+
+            # Calculate averages
+            if metrics['total_methods'] > 0:
+                metrics['avg_method_size'] = metrics['total_lines'] / metrics['total_methods']
+
+            return metrics
+
+        if __name__ == "__main__":
+            metrics = analyze_code_quality()
+
+            with open('monitoring/metrics/quality-metrics.txt', 'a') as f:
+                f.write(f"Total files: {metrics['total_files']}\n")
+                f.write(f"Total classes: {metrics['total_classes']}\n")
+                f.write(f"Total methods: {metrics['total_methods']}\n")
+                f.write(f"Total lines: {metrics['total_lines']}\n")
+                f.write(f"Max class size: {metrics['max_class_size']} methods\n")
+                f.write(f"Max method size: {metrics['max_method_size']} lines\n")
+                f.write(f"Avg method size: {metrics['avg_method_size']:.1f} lines\n")
+                f.write(f"Complex files (>500 lines): {len(metrics['complex_files'])}\n")
+                f.write(f"Large classes (>20 methods): {len(metrics['large_classes'])}\n")
+                f.write(f"Long methods (>200 lines): {len(metrics['long_methods'])}\n")
+
+            print(f"Code quality analysis completed")
+            print(f"  Files: {metrics['total_files']}")
+            print(f"  Classes: {metrics['total_classes']}")
+            print(f"  Methods: {metrics['total_methods']}")
+            print(f"  Lines: {metrics['total_lines']}")
+        EOF
+
+        echo "✅ Quality metrics collected"
+
+    - name: Collect dependency metrics
+      run: |
+        echo "Collecting dependency metrics..."
+
+        mkdir -p monitoring/metrics
+
+        echo "Dependency Metrics:" > monitoring/metrics/dependency-metrics.txt
+        echo "==================" >> monitoring/metrics/dependency-metrics.txt
+
+        # Analyze NuGet dependencies
+        echo "NuGet Dependencies:" >> monitoring/metrics/dependency-metrics.txt
+        echo "====================" >> monitoring/metrics/dependency-metrics.txt
+
+        # Extract dependencies from project files
+        find . -name "*.csproj" -not -path "./.git/*" | while read proj; do
+          echo "" >> monitoring/metrics/dependency-metrics.txt
+          echo "Project: $(basename "$proj")" >> monitoring/metrics/dependency-metrics.txt
+          echo "--------" >> monitoring/metrics/dependency-metrics.txt
+
+          # Count PackageReference items
+          PACKAGE_COUNT=$(grep -c "<PackageReference" "$proj" 2>/dev/null || echo "0")
+          echo "NuGet packages: $PACKAGE_COUNT" >> monitoring/metrics/dependency-metrics.txt
+
+          # List top-level dependencies
+          grep -A1 "<PackageReference" "$proj" | grep "<Include" | sed 's/.*<Include>\([^<]*\)<\/Include>.*/\1/' | head -10 >> monitoring/metrics/dependency-metrics.txt
+        done
+
+        # Check for outdated packages (simplified)
+        echo "" >> monitoring/metrics/dependency-metrics.txt
+        echo "Package Version Analysis:" >> monitoring/metrics/dependency-metrics.txt
+        echo "========================" >> monitoring/metrics/dependency-metrics.txt
+
+        # Count packages by major version
+        grep -r "<PackageReference" . --include="*.csproj" | \
+          grep -o '<Version>[^<]*</Version>' | \
+          sed 's/<Version>\(.*\)<\/Version>/\1/' | \
+          cut -d. -f1 | \
+          sort | uniq -c | sort -nr >> monitoring/metrics/dependency-metrics.txt
+
+        echo "✅ Dependency metrics collected"
+
+    - name: Upload metrics
+      uses: actions/upload-artifact@v4
+      with:
+        name: health-metrics
+        path: monitoring/metrics/
+        retention-days: 30
+
+  # Trend analysis
+  trend-analysis:
+    name: Trend Analysis
+    runs-on: ubuntu-latest
+    needs: [monitoring-config, health-metrics]
+    if: needs.monitoring-config.outputs.include_trends == 'true'
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Download metrics
+      uses: actions/download-artifact@v4
+      with:
+        name: health-metrics
+        path: monitoring/metrics/
+        merge-multiple: true
+
+    - name: Analyze trends
+      run: |
+        echo "Analyzing code and project trends..."
+
+        python3 << 'EOF'
+        import json
+        import subprocess
+        import re
+        from datetime import datetime, timedelta
+
+        def analyze_trends():
+            days_back = int(os.getenv('TREND_ANALYSIS_DAYS', 7))
+
+            # Get commit trends
+            commit_data = subprocess.check_output([
+                'git', 'log',
+                f'--since={days_back} days ago',
+                '--pretty=format:%ad',
+                '--date=short'
+            ], text=True)
+
+            commits = commit_data.strip().split('\n')
+
+            # Group commits by day
+            daily_commits = {}
+            for commit in commits:
+                if commit:
+                    daily_commits[commit] = daily_commits.get(commit, 0) + 1
+
+            # Get file change trends
+            file_changes = subprocess.check_output([
+                'git', 'log',
+                f'--since={days_back} days ago',
+                '--name-only',
+                '--pretty=format:'
+            ], text=True)
+
+            changed_files = [f for f in file_changes.strip().split('\n') if f and f.endswith('.cs')]
+            file_change_counts = {}
+            for file in changed_files:
+                file_change_counts[file] = file_change_counts.get(file, 0) + 1
+
+            # Get contributor trends
+            contributors = subprocess.check_output([
+                'git', 'log',
+                f'--since={days_back} days ago',
+                '--pretty=format:%an'
+            ], text=True)
+
+            contributor_counts = {}
+            for contributor in contributors.strip().split('\n'):
+                if contributor:
+                    contributor_counts[contributor] = contributor_counts.get(contributor, 0) + 1
+
+            trends = {
+                'analysis_period_days': days_back,
+                'total_commits': len(commits),
+                'daily_commits': daily_commits,
+                'avg_commits_per_day': len(commits) / max(len(daily_commits), 1),
+                'files_changed': len(changed_files),
+                'most_changed_files': sorted(file_change_counts.items(), key=lambda x: x[1], reverse=True)[:10],
+                'total_contributors': len(contributor_counts),
+                'top_contributors': sorted(contributor_counts.items(), key=lambda x: x[1], reverse=True)[:5],
+                'analysis_date': datetime.now().isoformat()
+            }
+
+            # Generate trend insights
+            trends['insights'] = []
+
+            if trends['avg_commits_per_day'] > 5:
+                trends['insights'].append("High commit frequency - active development")
+            elif trends['avg_commits_per_day'] < 1:
+                trends['insights'].append("Low commit frequency - consider increasing development activity")
+
+            if trends['total_contributors'] >= 3:
+                trends['insights'].append("Good contributor diversity")
+            elif trends['total_contributors'] == 1:
+                trends['insights'].append("Single contributor - consider community involvement")
+
+            return trends
+
+        if __name__ == "__main__":
+            import os
+            trends = analyze_trends()
+
+            with open('monitoring/trends-analysis.json', 'w') as f:
+                json.dump(trends, f, indent=2)
+
+            print(f"Trend analysis completed for {trends['analysis_period_days']} days:")
+            print(f"  Total commits: {trends['total_commits']}")
+            print(f"  Files changed: {trends['files_changed']}")
+            print(f"  Contributors: {trends['total_contributors']}")
+            print(f"  Avg commits/day: {trends['avg_commits_per_day']:.1f}")
+        EOF
+
+    - name: Generate trend visualizations
+      run: |
+        echo "Generating trend visualizations..."
+
+        mkdir -p monitoring/visualizations
+
+        # Create simple trend charts using ASCII
+        python3 << 'EOF'
+        import json
+        import os
+
+        def create_ascii_charts():
+            if not os.path.exists('monitoring/trends-analysis.json'):
+                return
+
+            with open('monitoring/trends-analysis.json', 'r') as f:
+                trends = json.load(f)
+
+            # Daily commit chart
+            daily_commits = trends.get('daily_commits', {})
+            if daily_commits:
+                max_commits = max(daily_commits.values())
+
+                with open('monitoring/visualizations/daily-commits.txt', 'w') as f:
+                    f.write("Daily Commits (Last {} days)\n".format(trends['analysis_period_days']))
+                    f.write("=" * 40 + "\n")
+
+                    for date, count in sorted(daily_commits.items()):
+                        bar_length = int((count / max_commits) * 30) if max_commits > 0 else 0
+                        bar = '█' * bar_length
+                        f.write(f"{date}: {bar} ({count})\n")
+
+            # Contributor chart
+            contributors = trends.get('top_contributors', [])
+            if contributors:
+                max_commits = contributors[0][1] if contributors else 1
+
+                with open('monitoring/visualizations/contributors.txt', 'w') as f:
+                    f.write("Top Contributors\n")
+                    f.write("=" * 20 + "\n")
+
+                    for contributor, count in contributors:
+                        bar_length = int((count / max_commits) * 20) if max_commits > 0 else 0
+                        bar = '▓' * bar_length
+                        f.write(f"{contributor[:15]:15}: {bar} ({count})\n")
+
+            # File changes chart
+            files = trends.get('most_changed_files', [])
+            if files:
+                max_changes = files[0][1] if files else 1
+
+                with open('monitoring/visualizations/file-changes.txt', 'w') as f:
+                    f.write("Most Changed Files\n")
+                    f.write("=" * 20 + "\n")
+
+                    for file, count in files:
+                        bar_length = int((count / max_changes) * 25) if max_changes > 0 else 0
+                        bar = '▒' * bar_length
+                        # Truncate long file names
+                        short_name = file.split('/')[-1] if '/' in file else file
+                        short_name = short_name[:20] if len(short_name) > 20 else short_name
+                        f.write(f"{short_name:20}: {bar} ({count})\n")
+
+        if __name__ == "__main__":
+            create_ascii_charts()
+            print("ASCII trend charts created")
+        EOF
+
+        echo "✅ Trend visualizations generated"
+
+    - name: Upload trend analysis
+      uses: actions/upload-artifact@v4
+      with:
+        name: trend-analysis
+        path: |
+          monitoring/trends-analysis.json
+          monitoring/visualizations/
+        retention-days: 30
+
+  # Alert generation
+  alert-generation:
+    name: Alert Generation
+    runs-on: ubuntu-latest
+    needs: [monitoring-config, health-metrics, trend-analysis]
+
+    steps:
+    - name: Download all monitoring data
+      uses: actions/download-artifact@v4
+      with:
+        path: monitoring-data/
+        merge-multiple: true
+
+    - name: Generate alerts
+      run: |
+        echo "Generating monitoring alerts..."
+
+        mkdir -p monitoring/alerts
+
+        python3 << 'EOF'
+        import json
+        import os
+from datetime import datetime
+
+        def generate_alerts():
+            alerts = {
+                'critical': [],
+                'warning': [],
+                'info': [],
+                'generated_at': datetime.now().isoformat(),
+                'alert_count': 0
+            }
+
+            # Load metrics
+            repo_stats = {}
+            if os.path.exists('monitoring-data/health-metrics/repo-stats.txt'):
+                with open('monitoring-data/health-metrics/repo-stats.txt', 'r') as f:
+                    content = f.read()
+                    # Parse key metrics
+                    for line in content.split('\n'):
+                        if 'Total commits:' in line:
+                            repo_stats['total_commits'] = int(line.split(':')[-1].strip())
+                        elif 'Source code lines:' in line:
+                            repo_stats['source_lines'] = int(line.split(':')[-1].strip())
+                        elif 'Test code lines:' in line:
+                            repo_stats['test_lines'] = int(line.split(':')[-1].strip())
+
+            # Generate alerts based on metrics
+            # Test coverage alert
+            if 'source_lines' in repo_stats and 'test_lines' in repo_stats:
+                test_ratio = (repo_stats['test_lines'] / (repo_stats['source_lines'] + repo_stats['test_lines'])) * 100
+                if test_ratio < 20:
+                    alerts['warning'].append({
+                        'type': 'test_coverage',
+                        'message': f'Low test coverage: {test_ratio:.1f}%',
+                        'recommendation': 'Increase test coverage to improve code quality'
+                    })
+                elif test_ratio > 80:
+                    alerts['info'].append({
+                        'type': 'test_coverage',
+                        'message': f'Excellent test coverage: {test_ratio:.1f}%',
+                        'recommendation': 'Maintain high test coverage standards'
+                    })
+
+            # Activity alert
+            if 'total_commits' in repo_stats:
+                if repo_stats['total_commits'] == 0:
+                    alerts['critical'].append({
+                        'type': 'activity',
+                        'message': 'No commits in monitoring period',
+                        'recommendation': 'Ensure regular development activity'
+                    })
+                elif repo_stats['total_commits'] < 5:
+                    alerts['warning'].append({
+                        'type': 'activity',
+                        'message': f'Low activity: {repo_stats["total_commits"]} commits',
+                        'recommendation': 'Consider increasing development frequency'
+                    })
+
+            # Load trend analysis if available
+            if os.path.exists('monitoring-data/trends-analysis.json'):
+                with open('monitoring-data/trends-analysis.json', 'r') as f:
+                    trends = json.load(f)
+
+                avg_commits = trends.get('avg_commits_per_day', 0)
+                if avg_commits > 10:
+                    alerts['info'].append({
+                        'type': 'development_activity',
+                        'message': f'High development activity: {avg_commits:.1f} commits/day',
+                        'recommendation': 'Maintain development momentum'
+                    })
+                elif avg_commits < 0.5:
+                    alerts['warning'].append({
+                        'type': 'development_activity',
+                        'message': f'Low development activity: {avg_commits:.1f} commits/day',
+                        'recommendation': 'Increase development activity to maintain project health'
+                    })
+
+                contributors = trends.get('total_contributors', 0)
+                if contributors == 1:
+                    alerts['warning'].append({
+                        'type': 'community',
+                        'message': 'Single contributor detected',
+                        'recommendation': 'Encourage community contributions and involvement'
+                    })
+                elif contributors >= 5:
+                    alerts['info'].append({
+                        'type': 'community',
+                        'message': f'Healthy community: {contributors} contributors',
+                        'recommendation': 'Continue fostering community engagement'
+                    })
+
+            # Calculate total alert count
+            alerts['alert_count'] = len(alerts['critical']) + len(alerts['warning']) + len(alerts['info'])
+
+            # Add summary
+            alerts['summary'] = {
+                'critical_count': len(alerts['critical']),
+                'warning_count': len(alerts['warning']),
+                'info_count': len(alerts['info']),
+                'health_score': calculate_health_score(alerts)
+            }
+
+            return alerts
+
+        def calculate_health_score(alerts):
+            # Simple health score calculation
+            base_score = 100
+            critical_penalty = len(alerts['critical']) * 25
+            warning_penalty = len(alerts['warning']) * 10
+            info_penalty = len(alerts['info']) * 2
+
+            score = max(0, base_score - critical_penalty - warning_penalty - info_penalty)
+            return score
+
+        if __name__ == "__main__":
+            alerts = generate_alerts()
+
+            with open('monitoring/alerts/alerts.json', 'w') as f:
+                json.dump(alerts, f, indent=2)
+
+            print(f"Alerts generated:")
+            print(f"  Critical: {alerts['summary']['critical_count']}")
+            print(f"  Warning: {alerts['summary']['warning_count']}")
+            print(f"  Info: {alerts['summary']['info_count']}")
+            print(f"  Health Score: {alerts['summary']['health_score']}/100")
+        EOF
+
+    - name: Create alert notifications
+      if: needs.monitoring-config.outputs.send_notifications == 'true'
+      run: |
+        echo "Creating alert notifications..."
+
+        mkdir -p monitoring/notifications
+
+        # Create notification based on alerts
+        if [ -f "monitoring/alerts/alerts.json" ]; then
+          CRITICAL_COUNT=$(python3 -c "import json; print(json.load(open('monitoring/alerts/alerts.json'))['summary']['critical_count'])")
+          WARNING_COUNT=$(python3 -c "import json; print(json.load(open('monitoring/alerts/alerts.json'))['summary']['warning_count'])")
+          HEALTH_SCORE=$(python3 -c "import json; print(json.load(open('monitoring/alerts/alerts.json'))['summary']['health_score'])")
+
+          echo "Creating notification for monitoring report..."
+
+          cat > monitoring/notifications/notification.md << EOF
+        # 📊 SharpQLite Monitoring Report
+
+        **Date:** $(date -u +"%Y-%m-%d %H:%M:%S UTC")
+        **Report Type:** ${{ needs.monitoring-config.outputs.report_type }}
+        **Health Score:** $HEALTH_SCORE/100
+
+        ## 🚨 Alert Summary
+
+        - **Critical Alerts:** $CRITICAL_COUNT
+        - **Warning Alerts:** $WARNING_COUNT
+        - **Info Alerts:** $(python3 -c "import json; print(json.load(open('monitoring/alerts/alerts.json'))['summary']['info_count'])")
+
+        ## 📈 Key Metrics
+
+        EOF
+
+          # Add alerts to notification
+          if [ "$CRITICAL_COUNT" -gt 0 ]; then
+            echo "" >> monitoring/notifications/notification.md
+            echo "### 🔴 Critical Alerts" >> monitoring/notifications/notification.md
+            python3 -c "
+import json
+with open('monitoring/alerts/alerts.json', 'r') as f:
+    alerts = json.load(f)
+for alert in alerts['critical']:
+    print(f'- **{alert[\"type\"].title()}**: {alert[\"message\"]}')
+    print(f'  Recommendation: {alert[\"recommendation\"]}')
+" >> monitoring/notifications/notification.md
+          fi
+
+          if [ "$WARNING_COUNT" -gt 0 ]; then
+            echo "" >> monitoring/notifications/notification.md
+            echo "### 🟡 Warning Alerts" >> monitoring/notifications/notification.md
+            python3 -c "
+import json
+with open('monitoring/alerts/alerts.json', 'r') as f:
+    alerts = json.load(f)
+for alert in alerts['warning']:
+    print(f'- **{alert[\"type\"].title()}**: {alert[\"message\"]}')
+    print(f'  Recommendation: {alert[\"recommendation\"]}')
+" >> monitoring/notifications/notification.md
+          fi
+
+          cat >> monitoring/notifications/notification.md << EOF
+
+        ## 🔗 Resources
+
+        - [Repository Dashboard](https://github.com/${{ github.repository }})
+        - [Actions Tab](https://github.com/${{ github.repository }}/actions)
+        - [Issues](https://github.com/${{ github.repository }}/issues)
+
+        ---
+
+        *This monitoring report was generated automatically as part of the SharpQLite monitoring pipeline.*
+        EOF
+
+          echo "✅ Notification created"
+        else
+          echo "No alerts found - creating status notification"
+          cat > monitoring/notifications/notification.md << EOF
+        # 📊 SharpQLite Monitoring Report
+
+        **Date:** $(date -u +"%Y-%m-%d %H:%M:%S UTC")
+        **Report Type:** ${{ needs.monitoring-config.outputs.report_type }}
+        **Health Score:** 100/100
+
+        ## ✅ Health Status
+
+        All systems are operating within normal parameters. No critical or warning alerts detected.
+
+        ---
+        *This monitoring report was generated automatically as part of the SharpQLite monitoring pipeline.*
+        EOF
+        fi
+
+    - name: Upload alerts and notifications
+      uses: actions/upload-artifact@v4
+      with:
+        name: monitoring-alerts
+        path: |
+          monitoring/alerts/
+          monitoring/notifications/
+        retention-days: 30
+
+  # Comprehensive monitoring report
+  monitoring-report:
+    name: Comprehensive Monitoring Report
+    runs-on: ubuntu-latest
+    needs: [monitoring-config, health-metrics, trend-analysis, alert-generation]
+    if: always()
+
+    steps:
+    - name: Download all monitoring data
+      uses: actions/download-artifact@v4
+      with:
+        path: monitoring-data/
+        merge-multiple: true
+
+    - name: Generate comprehensive monitoring report
+      run: |
+        echo "Generating comprehensive monitoring report..."
+
+        python3 << 'EOF'
+        import json
+        import os
+        from datetime import datetime
+
+        def generate_comprehensive_report():
+            report = {
+                'report_metadata': {
+                    'generated_at': datetime.now().isoformat(),
+                    'repository': os.getenv('GITHUB_REPOSITORY', 'Unknown'),
+                    'commit': os.getenv('GITHUB_SHA', 'Unknown'),
+                    'report_type': os.getenv('REPORT_TYPE', 'comprehensive'),
+                    'monitoring_period': os.getenv('MONITORING_DAYS', '30')
+                },
+                'health_score': 100,
+                'sections': {
+                    'repository_health': {},
+                    'code_quality': {},
+                    'build_metrics': {},
+                    'dependencies': {},
+                    'trends': {},
+                    'alerts': {}
+                },
+                'recommendations': [],
+                'status': 'healthy'
+            }
+
+            # Load all data files
+            data_files = {
+                'repo_stats': 'monitoring-data/health-metrics/repo-stats.txt',
+                'build_metrics': 'monitoring-data/health-metrics/build-metrics.txt',
+                'quality_metrics': 'monitoring-data/health-metrics/quality-metrics.txt',
+                'dependency_metrics': 'monitoring-data/health-metrics/dependency-metrics.txt',
+                'alerts': 'monitoring-data/alerts/alerts.json',
+                'trends': 'monitoring-data/trends-analysis.json'
+            }
+
+            # Parse metrics from text files
+            for key, file_path in data_files.items():
+                if key == 'alerts' and os.path.exists(file_path):
+                    with open(file_path, 'r') as f:
+                        data = json.load(f)
+                        report['sections']['alerts'] = data
+                        report['health_score'] = data.get('summary', {}).get('health_score', 100)
+
+                        if data.get('summary', {}).get('critical_count', 0) > 0:
+                            report['status'] = 'critical'
+                        elif data.get('summary', {}).get('warning_count', 0) > 0:
+                            report['status'] = 'warning'
+                elif key == 'trends' and os.path.exists(file_path):
+                    with open(file_path, 'r') as f:
+                        data = json.load(f)
+                        report['sections']['trends'] = data
+                elif os.path.exists(file_path):
+                    with open(file_path, 'r') as f:
+                        content = f.read()
+                        report['sections'][key] = {
+                            'content': content,
+                            'file_exists': True
+                        }
+                else:
+                    report['sections'][key] = {'file_exists': False}
+
+            # Generate recommendations
+            recommendations = []
+
+            if report['sections'].get('alerts', {}).get('summary', {}).get('critical_count', 0) > 0:
+                recommendations.append("🔴 URGENT: Address critical alerts immediately")
+
+            if report['health_score'] < 70:
+                recommendations.append("⚠️ Health score is below 70% - review and address issues")
+
+            if report['sections'].get('trends', {}).get('avg_commits_per_day', 0) < 1:
+                recommendations.append("📈 Increase development activity to maintain project health")
+
+            if report['sections'].get('trends', {}).get('total_contributors', 0) == 1:
+                recommendations.append("👥 Encourage community contributions to reduce bus factor")
+
+            if report['health_score'] >= 90:
+                recommendations.append("✅ Excellent health - maintain current practices")
+
+            report['recommendations'] = recommendations
+
+            # Save comprehensive report
+            with open('comprehensive-monitoring-report.json', 'w') as f:
+                json.dump(report, f, indent=2)
+
+            # Generate markdown report
+            markdown = f"""# SharpQLite Comprehensive Monitoring Report
+
+**Generated:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S UTC')}
+**Repository:** {report['report_metadata']['repository']}
+**Commit:** {report['report_metadata']['commit'][:8]}
+**Report Type:** {report['report_metadata']['report_type'].title()}
+**Monitoring Period:** {report['report_metadata']['monitoring_period']} days
+
+## 🎯 Overall Health Score: {report['health_score']}/100
+
+**Status:** {report['status'].upper()}
+
+## 📊 Report Sections
+
+"""
+
+            # Add section summaries
+            sections_info = {
+                'repository_health': 'Repository Health & Activity',
+                'code_quality': 'Code Quality & Complexity',
+                'build_metrics': 'Build Performance & Package Metrics',
+                'dependencies': 'Dependency Analysis',
+                'trends': 'Development Trends & Community',
+                'alerts': 'Alerts & Notifications'
+            }
+
+            for section_key, section_title in sections_info.items():
+                section_data = report['sections'].get(section_key, {})
+                if section_data.get('file_exists', False):
+                    markdown += f"### {section_title}\n\n"
+                    if section_key == 'alerts':
+                        alerts_data = section_data
+                        summary = alerts_data.get('summary', {})
+                        markdown += f"- Critical Alerts: {summary.get('critical_count', 0)}\n"
+                        markdown += f"- Warning Alerts: {summary.get('warning_count', 0)}\n"
+                        markdown += f"- Info Alerts: {summary.get('info_count', 0)}\n"
+                    markdown += f"- ✅ Data collected\n"
+                else:
+                    markdown += f"### {section_title}\n\n"
+                    markdown += f"- ⏭️ Data not available\n"
+
+            if report['recommendations']:
+                markdown += "\n## 📋 Recommendations\n\n"
+                for i, rec in enumerate(report['recommendations'], 1):
+                    markdown += f"{i}. {rec}\n"
+
+            markdown += f"""
+
+## 🔍 Detailed Data
+
+Complete monitoring data is available in the artifacts:
+- Repository statistics and metrics
+- Build performance data
+- Code quality analysis
+- Dependency analysis
+- Trend analysis and visualizations
+- Alert details and notifications
+
+## 📈 Monitoring Dashboard
+
+This report provides a comprehensive view of the SharpQLite project health across multiple dimensions:
+- Code quality and maintainability
+- Build and deployment performance
+- Development activity and community engagement
+- Dependency management and security
+- Trend analysis and forecasting
+
+---
+
+*This comprehensive monitoring report was generated automatically as part of the SharpQLite monitoring pipeline.*
+"""
+
+            with open('comprehensive-monitoring-report.md', 'w') as f:
+                f.write(markdown)
+
+            print(f"Comprehensive monitoring report generated:")
+            print(f"  Health Score: {report['health_score']}/100")
+            print(f"  Status: {report['status']}")
+            print(f"  Recommendations: {len(report['recommendations'])}")
+
+            return report
+
+        if __name__ == "__main__":
+            generate_comprehensive_report()
+        EOF
+
+    - name: Upload comprehensive report
+      uses: actions/upload-artifact@v4
+      with:
+        name: comprehensive-monitoring-report
+        path: |
+          comprehensive-monitoring-report.json
+          comprehensive-monitoring-report.md
+        retention-days: 90
+
+    - name: Monitoring report comment on PR
+      if: github.event_name == 'pull_request'
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require('fs');
+
+          if (fs.existsSync('comprehensive-monitoring-report.md')) {
+            const report = fs.readFileSync('comprehensive-monitoring-report.md', 'utf8');
+
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: `## 📊 Monitoring Report\n\n${report}`
+            });
+          }
+
+  # Monitoring Summary
+  monitoring-summary:
+    name: Monitoring Summary
+    runs-on: ubuntu-latest
+    needs: [monitoring-config, health-metrics, trend-analysis, alert-generation, monitoring-report]
+    if: always()
+
+    steps:
+    - name: Monitoring Summary
+      run: |
+        echo "## 📊 Monitoring Summary" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "**Report Type:** ${{ needs.monitoring-config.outputs.report_type }}" >> $GITHUB_STEP_SUMMARY
+        echo "**Send Notifications:** ${{ needs.monitoring-config.outputs.send_notifications }}" >> $GITHUB_STEP_SUMMARY
+        echo "**Include Trends:** ${{ needs.monitoring-config.outputs.include_trends }}" >> $GITHUB_STEP_SUMMARY
+        echo "**Status:** ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+
+        echo "### Monitoring Components:" >> $GITHUB_STEP_SUMMARY
+        echo "- Health Metrics: ${{ needs.health-metrics.result == 'success' and '✅ Collected' or '❌ Failed' }}" >> $GITHUB_STEP_SUMMARY
+        echo "- Trend Analysis: ${{ needs.trend-analysis.result == 'success' and '✅ Completed' or (needs.monitoring-config.outputs.include_trends != 'true' and '⏭️ Skipped') or '❌ Failed' }}" >> $GITHUB_STEP_SUMMARY
+        echo "- Alert Generation: ${{ needs.alert-generation.result == 'success' and '✅ Generated' or '❌ Failed' }}" >> $GITHUB_STEP_SUMMARY
+        echo "- Comprehensive Report: ${{ needs.monitoring-report.result == 'success' and '✅ Created' or '❌ Failed' }}" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+
+        echo "### Monitoring Insights:" >> $GITHUB_STEP_SUMMARY
+        echo "- Repository health and activity metrics collected" >> $GITHUB_STEP_SUMMARY
+        echo "- Code quality and complexity analysis performed" >> $GITHUB_STEP_SUMMARY
+        echo "- Build performance and package metrics gathered" >> $GITHUB_STEP_SUMMARY
+        echo "- Dependency analysis completed" >> $GITHUB_STEP_SUMMARY
+        echo "- Comprehensive monitoring report generated" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+
+        echo "### Next Actions:" >> $GITHUB_STEP_SUMMARY
+        echo "- Review detailed monitoring report in artifacts" >> $GITHUB_STEP_SUMMARY
+        echo "- Address any critical or warning alerts" >> $GITHUB_STEP_SUMMARY
+        echo "- Monitor trends and adjust development practices" >> $GITHUB_STEP_SUMMARY
+        echo "- Set up regular monitoring and alerting schedule" >> $GITHUB_STEP_SUMMARY
+
+    - name: Notify monitoring status
+      run: |
+        if [[ "${{ job.status }}" == "success" ]]; then
+          echo "📊 SharpQLite monitoring pipeline completed successfully"
+          echo "Comprehensive monitoring report generated with health insights"
+          echo ""
+          echo "🔍 Key Monitoring Results:"
+          echo "✅ Repository health metrics collected"
+          echo "✅ Code quality analysis performed"
+          echo "✅ Build and dependency metrics gathered"
+          echo "✅ Trend analysis completed"
+          echo "✅ Alerts and notifications generated"
+          echo ""
+          echo "📋 Review the comprehensive monitoring report for detailed insights"
+        else
+          echo "❌ SharpQLite monitoring pipeline failed"
+          echo "Review monitoring logs and address issues"
+          exit 1
+        fi

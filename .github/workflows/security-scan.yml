@@ -1,0 +1,1335 @@
+name: Advanced Security Scanning
+
+on:
+  push:
+    branches: [ main, develop, 'release/*' ]
+  pull_request:
+    branches: [ main, develop, 'release/*' ]
+  schedule:
+    # Run security scans daily at 3 AM UTC
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      scan_level:
+        description: 'Security scan level'
+        required: false
+        default: 'comprehensive'
+        type: choice
+        options:
+          - 'quick'
+          - 'standard'
+          - 'comprehensive'
+      create_report:
+        description: 'Generate detailed security report'
+        required: false
+        default: false
+        type: boolean
+
+env:
+  DOTNET_VERSION: '8.0.x'
+  SOLUTION_FILE: 'SharpQLite.sln'
+  SECURITY_SCAN_LEVEL: ${{ github.event.inputs.scan_level || 'comprehensive' }}
+  CREATE_DETAILED_REPORT: ${{ github.event.inputs.create_report == 'true' || github.event_name == 'schedule' }}
+
+jobs:
+  # Pre-scan validation
+  security-validation:
+    name: Security Scan Validation
+    runs-on: ubuntu-latest
+    outputs:
+      scan_level: ${{ steps.config.outputs.scan_level }}
+      create_report: ${{ steps.config.outputs.create_report }}
+      should_run_comprehensive: ${{ steps.config.outputs.should_run_comprehensive }}
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Configure scan level
+      id: config
+      run: |
+        SCAN_LEVEL="${{ env.SECURITY_SCAN_LEVEL }}"
+        CREATE_REPORT="${{ env.CREATE_DETAILED_REPORT }}"
+
+        # Determine scan intensity based on event
+        if [[ "${{ github.event_name }}" == "schedule" ]]; then
+          SCAN_LEVEL="comprehensive"
+          CREATE_REPORT="true"
+        elif [[ "${{ github.event_name }}" == "pull_request" ]]; then
+          SCAN_LEVEL="standard"
+        fi
+
+        SHOULD_RUN_COMPREHENSIVE="false"
+        if [[ "$SCAN_LEVEL" == "comprehensive" ]]; then
+          SHOULD_RUN_COMPREHENSIVE="true"
+        fi
+
+        echo "scan_level=$SCAN_LEVEL" >> $GITHUB_OUTPUT
+        echo "create_report=$CREATE_REPORT" >> $GITHUB_OUTPUT
+        echo "should_run_comprehensive=$SHOULD_RUN_COMPREHENSIVE" >> $GITHUB_OUTPUT
+
+        echo "Security scan configuration:"
+        echo "  Scan Level: $SCAN_LEVEL"
+        echo "  Create Report: $CREATE_REPORT"
+        echo "  Comprehensive: $SHOULD_RUN_COMPREHENSIVE"
+
+  # Static Application Security Testing (SAST)
+  sast-analysis:
+    name: Static Application Security Testing
+    runs-on: ubuntu-latest
+    needs: security-validation
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Initialize CodeQL
+      uses: github/codeql-action/init@v3
+      with:
+        languages: csharp
+        build-mode: ${{ needs.security-validation.outputs.should_run_comprehensive && 'deep' || 'standard' }}
+
+    - name: Build for analysis
+      run: |
+        # Enable all warnings for security analysis
+        dotnet build ${{ env.SOLUTION_FILE }} \
+          --configuration Release \
+          -p:WarningLevel=5 \
+          -p:TreatWarningsAsErrors=true \
+          -p:RunAnalyzers=true \
+          -p:AnalysisLevel=latest
+
+    - name: Perform CodeQL Analysis
+      uses: github/codeql-action/analyze@v3
+      with:
+        category: "/language:csharp"
+        upload: always
+
+    - name: Run Security Code Scan
+      run: |
+        echo "Running Security Code Scan..."
+
+        # Install security scanning tools
+        dotnet tool install --global SecurityCodeScan.VS2019
+        dotnet tool install --global Microsoft.CodeAnalysis.FxCopAnalyzers
+
+        # Configure security rules
+        cat > SecurityRules.ruleset << EOF
+        <?xml version="1.0" encoding="utf-8"?>
+        <RuleSet Name="Security Rules" Description="Security-focused analysis rules" ToolsVersion="16.0">
+          <Rules AnalyzerId="Microsoft.CodeAnalysis.CSharp" RuleNamespace="Microsoft.CodeAnalysis.CSharp">
+            <!-- Security-related rules -->
+            <Rule Id="CA2100" Action="Error" /> <!-- Review SQL queries for security vulnerabilities -->
+            <Rule Id="CA2109" Action="Error" /> <!-- Review visible event handlers -->
+            <Rule Id="CA2119" Action="Error" /> <!-- Seal methods that satisfy private interfaces -->
+            <Rule Id="CA2122" Action="Error" /> <!-- Do not indirectly expose methods with link demands -->
+            <Rule Id="CA2123" Action="Error" /> <!-- Override link demands should be identical to base -->
+            <Rule Id="CA2124" Action="Error" /> <!-- Wrap finally clauses in outer try -->
+            <Rule Id="CA2126" Action="Error" /> <!-- Type link demands require inheritance demands -->
+            <Rule Id="CA2130" Action="Error" /> <!-- Critical constants should be transparent -->
+            <Rule Id="CA2131" Action="Error" /> <!-- Critical types must not participate in type equivalence -->
+            <Rule Id="CA2132" Action="Error" /> <!-- Default constructors must be at least as critical as base type default constructors -->
+            <Rule Id="CA2133" Action="Error" /> <!-- Delegates must bind to methods with consistent transparency -->
+            <Rule Id="CA2134" Action="Error" /> <!-- Methods must keep consistent transparency when overriding base methods -->
+            <Rule Id="CA2135" Action="Error" /> <!-- Level 2 assemblies should not contain LinkDemands -->
+            <Rule Id="CA2136" Action="Error" /> <!-- Type members should not have conflicting transparency annotations -->
+            <Rule Id="CA2137" Action="Error" /> <!-- Transparent methods must contain only verifiable IL -->
+            <Rule Id="CA2138" Action="Error" /> <!-- Transparent methods must not call methods with the SuppressUnmanagedCodeSecurity attribute -->
+            <Rule Id="CA2139" Action="Error" /> <!-- Transparent methods should not use handle types -->
+            <Rule Id="CA2140" Action="Error" /> <!-- Transparent code must not reference critical items -->
+            <Rule Id="CA2141" Action="Error" /> <!-- Transparent methods must not satisfy LinkDemands -->
+            <Rule Id="CA2142" Action="Error" /> <!-- Transparent code should not be protected with LinkDemands -->
+            <Rule Id="CA2143" Action="Error" /> <!-- Transparent methods should not use security demands -->
+            <Rule Id="CA2144" Action="Error" /> <!-- Transparent code should not load assemblies from byte arrays -->
+            <Rule Id="CA2145" Action="Error" /> <!-- Do not decorate methods with SuppressUnmanagedCodeSecurityAttribute -->
+            <Rule Id="CA2146" Action="Error" /> <!-- Types must be at least as critical as their base types and interfaces -->
+            <Rule Id="CA2147" Action="Error" /> <!-- Transparent methods should not use security asserts -->
+            <Rule Id="CA2149" Action="Error" /> <!-- Transparent methods must not call into native code -->
+            <Rule Id="CA2210" Action="Error" /> <!-- Assemblies should have valid strong names -->
+            <Rule Id="CA2211" Action="Error" /> <!-- Non-constant fields should not be visible -->
+            <Rule Id="CA2212" Action="Error" /> <!-- Do not expose web methods with ServiceModel -->
+            <Rule Id="CA2213" Action="Error" /> <!-- Disposable fields should be disposed -->
+            <Rule Id="CA2214" Action="Error" /> <!-- Do not call overridable methods in constructors -->
+            <Rule Id="CA2215" Action="Error" /> <!-- Dispose methods should call base class dispose -->
+            <Rule Id="CA2216" Action="Error" /> <!-- Disposable types should declare finalizer -->
+            <Rule Id="CA2227" Action="Error" /> <!-- Collection properties should be read only -->
+            <Rule Id="CA2229" Action="Error" /> <!-- Implement serialization constructors -->
+            <Rule Id="CA2234" Action="Error" /> <!-- Pass system uri objects instead of strings -->
+            <Rule Id="CA2235" Action="Error" /> <!-- Mark all non-serializable fields -->
+            <Rule Id="CA2237" Action="Error" /> <!-- Mark ISerializable types with SerializableAttribute -->
+            <Rule Id="CA2240" Action="Error" /> <!-- Implement ISerializable correctly -->
+            <Rule Id="CA2241" Action="Error" /> <!-- Provide correct arguments to formatting methods -->
+            <Rule Id="CA2242" Action="Error" /> <!-- Test for NaN correctly -->
+            <Rule Id="CA2243" Action="Error" /> <!-- Attribute string literals should parse correctly -->
+            <Rule Id="CA5350" Action="Error" /> <!-- Do Not Use Weak Cryptographic Algorithms -->
+            <Rule Id="CA5351" Action="Error" /> <!-- Do Not Use Broken Cryptographic Algorithms -->
+            <Rule Id="CA5361" Action="Error" /> <!-- Do Not Disable SChannel Use of Strong Crypto -->
+            <Rule Id="CA5362" Action="Error" /> <!-- Do Not Disable SChannel Use of Strong Crypto -->
+            <Rule Id="CA5363" Action="Error" /> <!-- Do Not Disable SChannel Use of Strong Crypto -->
+            <Rule Id="CA5364" Action="Error" /> <!-- Do Not Use Dangerous Deserialization -->
+            <Rule Id="CA5365" Action="Error" /> <!-- Do Not Disable Security Checks -->
+            <Rule Id="CA5366" Action="Error" /> <!-- Do Not Disable SChannel Use of Strong Crypto -->
+            <Rule Id="CA5367" Action="Error" /> <!-- Do Not Serialize Types with Pointer Fields -->
+            <Rule Id="CA5368" Action="Error" /> <!-- Do Not Set Debug For Production Code -->
+            <Rule Id="CA5369" Action="Error" /> <!-- Use XmlReader for DataSet Read XML -->
+            <Rule Id="CA5370" Action="Error" /> <!-- Use XmlReader for validating XML -->
+            <Rule Id="CA5371" Action="Error" /> <!-- Use XmlReader for schema validation -->
+            <Rule Id="CA5372" Action="Error" /> <!-- Do Not Use Obsolete Key Derivation Functions -->
+            <Rule Id="CA5373" Action="Error" /> <!-- Do Not Use Obsolete Key Derivation Function -->
+            <Rule Id="CA5374" Action="Error" /> <!-- Do Not Use Obsolete X509CertificateValidator -->
+            <Rule Id="CA5375" Action="Error" /> <!-- Do Not Use Obsolete Key Derivation Functions -->
+            <Rule Id="CA5376" Action="Error" /> <!-- Do Not Use Obsolete Key Derivation Functions -->
+            <Rule Id="CA5377" Action="Error" /> <!-- Use Container Level Access Policy -->
+            <Rule Id="CA5378" Action="Error" /> <!-- Do Not Disable SChannel Use of Strong Crypto -->
+            <Rule Id="CA5379" Action="Error" /> <!-- Do Not Use Weak Key Derivation Function -->
+            <Rule Id="CA5380" Action="Error" /> <!-- Do Not Add Certificates To Root Store -->
+            <Rule Id="CA5381" Action="Error" /> <!-- Do Not Create Certificates Without Signatures -->
+            <Rule Id="CA5382" Action="Error" /> <!-- Use Secure Cookies in ASP.NET Core -->
+            <Rule Id="CA5383" Action="Error" /> <!-- Ensure Secure Certificates Are Not Used -->
+            <Rule Id="CA5384" Action="Error" /> <!-- Do Not Use Digital Signature Algorithm (DSA) -->
+            <Rule Id="CA5385" Action="Error" /> <!-- Use Secure RSA Key Length -->
+            <Rule Id="CA5386" Action="Error" /> <!-- Avoid Hardcoding Security Key Values -->
+            <Rule Id="CA5387" Action="Error" /> <!-- Do Not Use Weak Key Derivation Function -->
+            <Rule Id="CA5388" Action="Error" /> <!-- Ensure Secure SSL/TLS Protocols Are Used -->
+            <Rule Id="CA5389" Action="Error" /> <!-- Do Not Add Archive Item Path To The Target File Path -->
+            <Rule Id="CA5390" Action="Error" /> <!-- Do Not Hard-Code Encryption Key -->
+            <Rule Id="CA5391" Action="Error" /> <!-- Use Antimalware Scanner Extension For Azure Storage -->
+            <Rule Id="CA5392" Action="Error" /> <!-- Use Default Browser Safe List -->
+            <Rule Id="CA5393" Action="Error" /> <!-- Do Not Use Dangerous DllImportSearchFlag Values -->
+            <Rule Id="CA5394" Action="Error" /> <!-- Do Not Use Insecure Randomness -->
+            <Rule Id="CA5395" Action="Error" /> <!-- Use Random Value For IV Mode -->
+            <Rule Id="CA5396" Action="Error" /> <!-- Set HttpOnly Flag For Http Cookies -->
+            <Rule Id="CA5397" Action="Error" /> <!-- Do Not Use Insecure Padded Modes -->
+            <Rule Id="CA5398" Action="Error" /> <!-- Avoid Hardcoded Sensitive Values -->
+            <Rule Id="CA5399" Action="Error" /> <!-- Ensure HttpClientCertificate Is Not Disabled -->
+            <Rule Id="CA5400" Action="Error" /> <!-- Ensure HttpClientCertificate Is Not Disabled -->
+            <Rule Id="CA5401" Action="Error" /> <!-- Do Not Use CreateEncryptor With Non-default IV -->
+            <Rule Id="CA5402" Action="Error" /> <!-- Use CreateEncryptor With Non-default IV -->
+            <Rule Id="CA5403" Action="Error" /> <!-- Do Not Use Insecure Code -->
+            <Rule Id="CA5404" Action="Error" /> <!-- Do Not Disable Token Validation Checks -->
+            <Rule Id="CA5405" Action="Error" /> <!-- Do Not Create Unsafe Types -->
+            <Rule Id="CA5406" Action="Error" /> <!-- Do Not Disable Certificate Validation -->
+            <Rule Id="CA5407" Action="Error" /> <!-- Use Valid IANA Timezones -->
+            <Rule Id="CA5408" Action="Error" /> <!-- Create Secure Serialization Context -->
+            <Rule Id="CA5409" Action="Error" /> <!-- Do Not Use Escaped Character Sequences -->
+            <Rule Id="CA5410" Action="Error" /> <!-- Do Not Encode Non-Character Ranges -->
+            <Rule Id="CA5411" Action="Error" /> <!-- Do Not Use Decoder Replacement Fallback -->
+          </Rules>
+        </RuleSet>
+        EOF
+
+        # Run security code scan
+        securitycodescan scanner ${{ env.SOLUTION_FILE }} \
+          --ruleset SecurityRules.ruleset \
+          --output security-scan.json \
+          --severity-level medium \
+          --format json
+
+        # Run FxCop analyzers
+        dotnet build ${{ env.SOLUTION_FILE }} \
+          --configuration Release \
+          -p:RunAnalyzers=true \
+          -p:CodeAnalysisRuleSet=SecurityRules.ruleset \
+          -p:TreatWarningsAsErrors=true \
+          -p:AnalysisLevel=latest \
+          --verbosity detailed
+
+    - name: Custom Security Pattern Analysis
+      run: |
+        echo "Running custom security pattern analysis..."
+
+        # Create custom security analysis script
+        cat > security-analyze.py << 'EOF'
+        import re
+        import json
+        import os
+        from pathlib import Path
+
+        def scan_for_security_patterns(directory):
+            security_issues = []
+
+            # Security patterns to check
+            patterns = {
+                'hardcoded_passwords': r'password\s*=\s*"[^"]*"',
+                'hardcoded_secrets': r'(secret|key|token|api_key)\s*=\s*"[^"]*"',
+                'sql_injection_risk': r'ExecuteScalar.*\+.*|ExecuteNonQuery.*\+.*',
+                'command_injection': r'System\.Diagnostics\.Process.*\+.*',
+                'path_traversal': r'(ReadAllText|WriteAllText|OpenRead|OpenWrite).*\+.*',
+                'xss_risk': r'InnerHtml\s*=.*\+.*|Response\.Write.*\+.*',
+                'weak_crypto': r'MD5|SHA1|DES|3DES|RC2|RC4',
+                'insecure_deserialization': r'BinaryFormatter|SoapFormatter|NetDataContractSerializer',
+                'debug_code': r'Debug\.Write|Console\.Write|Trace\.Write',
+                'insecure_random': r'Random\s*\(\)|Random\.Next',
+                'hardcoded_urls': r'https?://[^\s"]+',
+                'temp_files': r'Path\.GetTempFileName|GetTempPath',
+            }
+
+            # Skip patterns for test files and generated code
+            skip_patterns = [r'\.Tests\\', r'\.TestFramework\\', r'bin\\', r'obj\\', r'Generated\\']
+
+            for root, dirs, files in os.walk(directory):
+                # Skip certain directories
+                dirs[:] = [d for d in dirs if not any(re.search(pattern, os.path.join(root, d)) for pattern in skip_patterns)]
+
+                for file in files:
+                    if file.endswith('.cs'):
+                        file_path = os.path.join(root, file)
+                        try:
+                            with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+                                content = f.read()
+                                line_number = 1
+
+                                for line in content.split('\n'):
+                                    for issue_type, pattern in patterns.items():
+                                        if re.search(pattern, line, re.IGNORECASE):
+                                            security_issues.append({
+                                                'file': file_path,
+                                                'line': line_number,
+                                                'issue_type': issue_type,
+                                                'line_content': line.strip(),
+                                                'severity': 'medium'
+                                            })
+                                    line_number += 1
+                        except Exception as e:
+                            print(f"Error processing {file_path}: {e}")
+
+            return security_issues
+
+        if __name__ == "__main__":
+            directory = "src" if os.path.exists("src") else "."
+            issues = scan_for_security_patterns(directory)
+
+            result = {
+                'scan_type': 'custom_security_patterns',
+                'total_issues': len(issues),
+                'issues': issues
+            }
+
+            with open('custom-security-analysis.json', 'w') as f:
+                json.dump(result, f, indent=2)
+
+            print(f"Found {len(issues)} potential security issues")
+        EOF
+
+        # Run custom analysis
+        python3 security-analyze.py
+
+    - name: Upload SAST results
+      uses: actions/upload-artifact@v4
+      with:
+        name: sast-results
+        path: |
+          security-scan.json
+          custom-security-analysis.json
+          SecurityRules.ruleset
+        retention-days: 30
+
+  # Dependency Vulnerability Scanning
+  dependency-scanning:
+    name: Dependency Vulnerability Scanning
+    runs-on: ubuntu-latest
+    needs: security-validation
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+
+    - name: Restore dependencies
+      run: dotnet restore ${{ env.SOLUTION_FILE }} --locked-mode
+
+    - name: NuGet vulnerability assessment
+      run: |
+        echo "Running NuGet vulnerability assessment..."
+
+        # List all packages
+        dotnet list package --outdated --include-transitive > nuget-packages.txt
+        dotnet list package --vulnerable --include-transitive > nuget-vulnerable.txt || echo "No vulnerable packages found"
+
+        # Generate dependency tree
+        dotnet list package --include-transitive --deprecated > nuget-deprecated.txt || echo "No deprecated packages found"
+
+        # Check for known vulnerable package versions
+        curl -s https://api.github.com/advisories?ecosystem=nuget | jq -r '.[] | select(.severity == "high" or .severity == "critical") | .vulnerabilities[].package.name' > known-vulnerable-packages.txt
+
+        # Analyze dependencies
+        cat > dependency-analysis.py << 'EOF'
+        import re
+        import json
+        from pathlib import Path
+
+        def analyze_nuget_packages():
+            vulnerable_packages = set()
+            current_packages = set()
+
+            # Read vulnerable packages
+            try:
+                with open('known-vulnerable-packages.txt', 'r') as f:
+                    for line in f:
+                        vulnerable_packages.add(line.strip().lower())
+            except FileNotFoundError:
+                pass
+
+            # Read current packages
+            try:
+                with open('nuget-packages.txt', 'r') as f:
+                    content = f.read()
+                    # Extract package names from nuget list output
+                    packages = re.findall(r'>([a-zA-Z][a-zA-Z0-9\.\-_]*)\s+[0-9]', content)
+                    current_packages.update([pkg.lower() for pkg in packages])
+            except FileNotFoundError:
+                pass
+
+            # Find matches
+            vulnerable_found = vulnerable_packages.intersection(current_packages)
+
+            result = {
+                'total_packages': len(current_packages),
+                'vulnerable_packages_known': len(vulnerable_found),
+                'vulnerable_packages_list': list(vulnerable_found),
+                'analysis_date': '2024-01-01'  # Would be dynamic
+            }
+
+            with open('dependency-analysis.json', 'w') as f:
+                json.dump(result, f, indent=2)
+
+            return result
+
+        if __name__ == "__main__":
+            result = analyze_nuget_packages()
+            print(f"Analyzed {result['total_packages']} packages")
+            print(f"Found {result['vulnerable_packages_known']} potentially vulnerable packages")
+        EOF
+
+        python3 dependency-analysis.py
+
+    - name: OWASP Dependency Check
+      if: needs.security-validation.outputs.should_run_comprehensive == 'true'
+      run: |
+        echo "Running OWASP Dependency Check..."
+
+        # Download OWASP Dependency Check
+        wget https://github.com/jeremylong/DependencyCheck/releases/download/v8.4.3/dependency-check-8.4.3-release.zip
+        unzip dependency-check-8.4.3-release.zip
+
+        # Run dependency check
+        ./dependency-check/bin/dependency-check.sh \
+          --project "SharpQLite" \
+          --scan "src/" \
+          --format "JSON" \
+          --format "HTML" \
+          --enableExperimental \
+          --failBuildOnCVSS 7.0 \
+          --data "dependency-check-data" \
+          --output "dependency-check-results"
+
+    - name: Software Composition Analysis (SCA)
+      run: |
+        echo "Running Software Composition Analysis..."
+
+        # Install and run Snyk if token is available
+        if [ -n "${{ secrets.SNYK_TOKEN }}" ]; then
+          # Install Snyk
+          npm install -g snyk
+
+          # Authenticate
+          snyk auth ${{ secrets.SNYK_TOKEN }}
+
+          # Run Snyk scan
+          snyk test --all-projects --json > snyk-results.json || echo "Snyk scan completed with findings"
+          snyk monitor --all-projects || echo "Snyk monitor completed"
+        fi
+
+        # Run GitGuardian SCA if token is available
+        if [ -n "${{ secrets.GITGUARDIAN_API_KEY }}" ]; then
+          # Install GitGuardian CLI
+          pip install ggshield
+
+          # Run SCA scan
+          ggshield sca scan . \
+            --json > gitguardian-sca.json \
+            --verbose || echo "GitGuardian SCA scan completed"
+        fi
+
+    - name: License compliance check
+      run: |
+        echo "Running license compliance check..."
+
+        # Install license checker
+        dotnet tool install --global dotnet-project-licenses
+
+        # Check licenses
+        dotnet-project-licenses ${{ env.SOLUTION_FILE }} \
+          --output licenses.json \
+          --format json \
+          --include-transitive
+
+        # Analyze license compliance
+        cat > license-analysis.py << 'EOF'
+        import json
+        from pathlib import Path
+
+        def analyze_licenses():
+            problematic_licenses = [
+                'GPL-2.0', 'GPL-3.0', 'AGPL-1.0', 'AGPL-3.0',
+                'LGPL-2.0', 'LGPL-2.1', 'LGPL-3.0'
+            ]
+
+            try:
+                with open('licenses.json', 'r') as f:
+                    data = json.load(f)
+
+                issues = []
+                for project in data.get('projects', []):
+                    for package in project.get('packages', []):
+                        license_name = package.get('license', '')
+                        if any(problematic in license_name for problematic in problematic_licenses):
+                            issues.append({
+                                'package': package.get('name', ''),
+                                'version': package.get('version', ''),
+                                'license': license_name,
+                                'project': project.get('name', '')
+                            })
+
+                result = {
+                    'total_packages': sum(len(p.get('packages', [])) for p in data.get('projects', [])),
+                    'license_issues': len(issues),
+                    'problematic_packages': issues
+                }
+
+                with open('license-compliance.json', 'w') as f:
+                    json.dump(result, f, indent=2)
+
+                return result
+
+            except FileNotFoundError:
+                return {'error': 'License file not found'}
+
+        if __name__ == "__main__":
+            result = analyze_licenses()
+            if 'error' not in result:
+                print(f"Found {result['license_issues']} license compliance issues")
+        EOF
+
+        python3 license-analysis.py
+
+    - name: Upload dependency results
+      uses: actions/upload-artifact@v4
+      with:
+        name: dependency-scan-results
+        path: |
+          nuget-*.txt
+          dependency-analysis.json
+          known-vulnerable-packages.txt
+          licenses.json
+          license-compliance.json
+          snyk-results.json
+          gitguardian-sca.json
+          dependency-check-results/
+        retention-days: 30
+
+  # Secrets Detection
+  secrets-detection:
+    name: Secrets Detection
+    runs-on: ubuntu-latest
+    needs: security-validation
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0  # Full history for secret detection
+
+    - name: Run TruffleHog
+      run: |
+        echo "Running TruffleHog secret detection..."
+
+        # Install TruffleHog
+        pip install trufflehog
+
+        # Run TruffleHog scan
+        trufflehog filesystem . \
+          --entropy=False \
+          --regex \
+          --json \
+          --output trufflehog-results.json || echo "TruffleHog scan completed"
+
+        # Run TruffleHog git history scan
+        trufflehog git . \
+          --entropy=False \
+          --regex \
+          --json \
+          --output trufflehog-git-results.json || echo "TruffleHog git scan completed"
+
+    - name: Run Gitleaks
+      run: |
+        echo "Running Gitleaks secret detection..."
+
+        # Download and install Gitleaks
+        wget https://github.com/zricethezav/gitleaks/releases/latest/download/gitleaks-linux-amd64
+        chmod +x gitleaks-linux-amd64
+
+        # Create custom gitleaks config
+        cat > gitleaks-config.toml << 'EOF'
+        title = "Gitleaks config for SharpQLite"
+
+        [[rules]]
+        description = "GitHub token"
+        id = "github-token"
+        regex = '''(ghp_[a-zA-Z0-9]{36})|(gho_[a-zA-Z0-9]{36})|(ghu_[a-zA-Z0-9]{36})|(ghs_[a-zA-Z0-9]{36})|(ghr_[a-zA-Z0-9]{36})'''
+        keywords = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]
+
+        [[rules]]
+        description = "AWS Access Key"
+        id = "aws-access-key"
+        regex = '''(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}'''
+        keywords = ["AKIA", "A3T", "AGPA", "AIDA", "AROA", "AIPA", "ANPA", "ANVA", "ASIA"]
+
+        [[rules]]
+        description = "Generic Secret"
+        id = "generic-secret"
+        regex = '''(?i)(password|secret|key|token|api_key|private_key|access_key|auth)\s*[:=]\s*['"]?[a-zA-Z0-9+/_=]{8,}['"]?'''
+        keywords = ["password", "secret", "key", "token", "api_key"]
+
+        [[rules]]
+        description = "Private Key"
+        id = "private-key"
+        regex = '''-----BEGIN (RSA |OPENSSH |DSA |EC |PGP )?PRIVATE KEY-----'''
+        keywords = ["BEGIN PRIVATE KEY"]
+
+        [[rules]]
+        description = "Connection String"
+        id = "connection-string"
+        regex = '''(?i)(connection\s*string|conn\s*str|data\s*source|server|database|user\s*id|password)\s*=\s*['"]?[^\s'"]{10,}['"]?'''
+        keywords = ["connection string", "data source", "server", "database"]
+
+        [[rules]]
+        description = "JWT Token"
+        id = "jwt-token"
+        regex = '''eyJ[a-zA-Z0-9_-]*\.eyJ[a-zA-Z0-9_-]*\.[a-zA-Z0-9_-]*'''
+        keywords = ["eyJ"]
+        EOF
+
+        # Run Gitleaks scan
+        ./gitleaks-linux-amd64 detect \
+          --source . \
+          --config-path gitleaks-config.toml \
+          --verbose \
+          --report-format json \
+          --report-file gitleaks-results.json || echo "Gitleaks scan completed"
+
+        # Run Gitleaks git history scan
+        ./gitleaks-linux-amd64 git \
+          --log-opts "--all --reflog" \
+          --config-path gitleaks-config.toml \
+          --verbose \
+          --report-format json \
+          --report-file gitleaks-git-results.json || echo "Gitleaks git scan completed"
+
+    - name: Run GitGuardian
+      if: needs.security-validation.outputs.should_run_comprehensive == 'true'
+      run: |
+        echo "Running GitGuardian secret detection..."
+
+        # Install GitGuardian CLI
+        pip install ggshield
+
+        # Run GitGuardian scan
+        if [ -n "${{ secrets.GITGUARDIAN_API_KEY }}" ]; then
+          ggshield scan \
+            --all \
+            --recursive \
+            --verbose \
+            --json > gitguardian-results.json || echo "GitGuardian scan completed"
+        else
+          echo "GitGuardian API key not configured, skipping scan"
+        fi
+
+    - name: Custom Secret Patterns
+      run: |
+        echo "Running custom secret pattern detection..."
+
+        cat > secret-scanner.py << 'EOF'
+        import re
+        import json
+        import os
+        from pathlib import Path
+
+        def scan_for_secrets(directory):
+            secret_patterns = {
+                'database_connection': r'(?i)(server|database|host|user|password|uid|pwd)\s*=\s*[^;\s]+',
+                'api_key_generic': r'(?i)(api_key|apikey|access_key)\s*[:=]\s*["\'][a-zA-Z0-9]{16,}["\']',
+                'bearer_token': r'Bearer\s+[a-zA-Z0-9\-._~+\/]+=*',
+                'certificate': r'-----BEGIN\s+(CERTIFICATE|PUBLIC\s+KEY|PRIVATE\s+KEY)-----',
+                'email_password': r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\s*:\s*\S+',
+                'base64_key': r'[A-Za-z0-9+/]{32,}={0,2}',
+                'hex_key': r'[0-9a-fA-F]{32,}',
+                'url_with_credentials': r'https?://[^:\s]+:[^@\s]+@[^/\s]+',
+                'jwt_token': r'eyJ[a-zA-Z0-9_-]*\.eyJ[a-zA-Z0-9_-]*\.[a-zA-Z0-9_-]*',
+                'ssh_key': r'ssh-(rsa|dss|ecdsa|ed25519)\s+[A-Za-z0-9+/]+[=]{0,3}\s*\S*',
+                'docker_registry': r'[a-zA-Z0-9._-]+\.[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+:[a-zA-Z0-9._-]+',
+                'npm_token': r'npm_[a-zA-Z0-9_-]{36}',
+                'github_token': r'(ghp|gho|ghu|ghs|ghr)_[a-zA-Z0-9]{36}',
+                'aws_token': r'(AKIA|ASIA)[A-Z0-9]{16}',
+                'azure_key': r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
+            }
+
+            secrets_found = []
+            skip_dirs = ['bin', 'obj', '.git', 'node_modules', '.vs', 'TestResults']
+
+            for root, dirs, files in os.walk(directory):
+                # Skip certain directories
+                dirs[:] = [d for d in dirs if d not in skip_dirs]
+
+                for file in files:
+                    if file.endswith(('.cs', '.json', '.xml', '.config', '.yml', '.yaml', '.md', '.txt')):
+                        file_path = os.path.join(root, file)
+                        try:
+                            with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+                                content = f.read()
+                                line_number = 1
+
+                                for line in content.split('\n'):
+                                    for secret_type, pattern in secret_patterns.items():
+                                        matches = re.finditer(pattern, line)
+                                        for match in matches:
+                                            # Filter false positives
+                                            matched_text = match.group()
+                                            if not is_false_positive(matched_text, secret_type):
+                                                secrets_found.append({
+                                                    'file': file_path,
+                                                    'line': line_number,
+                                                    'secret_type': secret_type,
+                                                    'matched_text': matched_text[:100] + '...' if len(matched_text) > 100 else matched_text,
+                                                    'line_content': line.strip()
+                                                })
+                                    line_number += 1
+                        except Exception as e:
+                            print(f"Error processing {file_path}: {e}")
+
+            return secrets_found
+
+        def is_false_positive(text, secret_type):
+            false_positive_patterns = {
+                'database_connection': [
+                    r'localhost', r'127\.0\.0\.1', r'\.sqldbtest', r'database=master',
+                    r'server=.*test.*', r'password=.*test.*', r'example\.com'
+                ],
+                'api_key_generic': [
+                    r'your_api_key', r'replace_with_your', r'example_key', r'test_key',
+                    r'dummy', r'placeholder', r'sample', r'demo'
+                ],
+                'base64_key': [
+                    r'[A-Za-z0-9+/]{20,}={0,2}'  # Generic base64, likely not a secret
+                ],
+                'hex_key': [
+                    r'0[xX][0-9a-fA-F]+',  # Hex numbers
+                    r'[a-fA-F]{32}'  # Likely MD5 hash, not a secret
+                ]
+            }
+
+            patterns = false_positive_patterns.get(secret_type, [])
+            return any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
+
+        if __name__ == "__main__":
+            directory = "."
+            secrets = scan_for_secrets(directory)
+
+            result = {
+                'scan_type': 'custom_secret_detection',
+                'total_secrets': len(secrets),
+                'secrets': secrets
+            }
+
+            with open('custom-secrets.json', 'w') as f:
+                json.dump(result, f, indent=2)
+
+            print(f"Found {len(secrets)} potential secrets")
+        EOF
+
+        python3 secret-scanner.py
+
+    - name: Analyze secret detection results
+      run: |
+        echo "Analyzing secret detection results..."
+
+        cat > analyze-secrets.py << 'EOF'
+        import json
+        import os
+
+        def analyze_all_results():
+            all_secrets = []
+            sources = {}
+
+            # Collect results from all scanners
+            scanners = [
+                ('trufflehog', 'trufflehog-results.json'),
+                ('trufflehog-git', 'trufflehog-git-results.json'),
+                ('gitleaks', 'gitleaks-results.json'),
+                ('gitleaks-git', 'gitleaks-git-results.json'),
+                ('gitguardian', 'gitguardian-results.json'),
+                ('custom', 'custom-secrets.json')
+            ]
+
+            for scanner_name, filename in scanners:
+                if os.path.exists(filename):
+                    try:
+                        with open(filename, 'r') as f:
+                            data = json.load(f)
+
+                        # Normalize different formats
+                        if scanner_name == 'custom':
+                            secrets = data.get('secrets', [])
+                        elif scanner_name.startswith('gitleaks'):
+                            secrets = data.get('Findings', [])
+                        elif scanner_name.startswith('trufflehog'):
+                            secrets = data if isinstance(data, list) else data.get('results', [])
+                        elif scanner_name == 'gitguardian':
+                            secrets = data.get('incidents', [])
+                        else:
+                            secrets = []
+
+                        for secret in secrets:
+                            secret['scanner'] = scanner_name
+                            all_secrets.append(secret)
+
+                        sources[scanner_name] = len(secrets)
+
+                    except Exception as e:
+                        print(f"Error processing {filename}: {e}")
+                        sources[scanner_name] = 0
+
+            # Analyze severity
+            high_severity = [s for s in all_secrets if s.get('severity', 'medium') in ['high', 'critical']]
+
+            summary = {
+                'total_secrets': len(all_secrets),
+                'high_severity_secrets': len(high_severity),
+                'sources': sources,
+                'secrets_by_type': {},
+                'recommendations': []
+            }
+
+            # Analyze secret types
+            for secret in all_secrets:
+                secret_type = secret.get('secret_type', secret.get('rule', 'unknown'))
+                summary['secrets_by_type'][secret_type] = summary['secrets_by_type'].get(secret_type, 0) + 1
+
+            # Generate recommendations
+            if len(high_severity) > 0:
+                summary['recommendations'].append("CRITICAL: High severity secrets detected. Remove immediately!")
+
+            if len(all_secrets) > 0:
+                summary['recommendations'].append("Review all detected secrets and remove from codebase")
+                summary['recommendations'].append("Rotate any exposed credentials")
+                summary['recommendations'].add("Add secrets to .gitignore and use environment variables")
+
+            # Save analysis
+            with open('secrets-analysis.json', 'w') as f:
+                json.dump(summary, f, indent=2)
+
+            return summary
+
+        if __name__ == "__main__":
+            summary = analyze_all_results()
+            print(f"Total secrets found: {summary['total_secrets']}")
+            print(f"High severity: {summary['high_severity_secrets']}")
+            print(f"Sources: {summary['sources']}")
+        EOF
+
+        python3 analyze-secrets.py
+
+    - name: Upload secrets results
+      uses: actions/upload-artifact@v4
+      with:
+        name: secrets-scan-results
+        path: |
+          trufflehog-*.json
+          gitleaks-*.json
+          gitguardian-results.json
+          custom-secrets.json
+          secrets-analysis.json
+          gitleaks-config.toml
+        retention-days: 30
+
+  # Container Security (if applicable)
+  container-security:
+    name: Container Security Analysis
+    runs-on: ubuntu-latest
+    needs: security-validation
+    if: needs.security-validation.outputs.should_run_comprehensive == 'true'
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Check for Docker files
+      id: docker-check
+      run: |
+        if find . -name "Dockerfile*" -o -name "*.dockerfile" | head -1 | grep -q .; then
+          echo "has_docker_files=true" >> $GITHUB_OUTPUT
+          echo "Found Docker files, running container security analysis"
+        else
+          echo "has_docker_files=false" >> $GITHUB_OUTPUT
+          echo "No Docker files found, skipping container security analysis"
+        fi
+
+    - name: Set up Docker Buildx
+      if: steps.docker-check.outputs.has_docker_files == 'true'
+      uses: docker/setup-buildx-action@v3
+
+    - name: Build Docker images
+      if: steps.docker-check.outputs.has_docker_files == 'true'
+      run: |
+        echo "Building Docker images for security analysis..."
+
+        # Find and build Docker files
+        for dockerfile in $(find . -name "Dockerfile*" -o -name "*.dockerfile"); do
+          echo "Building $dockerfile..."
+          docker build -f "$dockerfile" -t temp-image:$(basename $(dirname "$dockerfile")) .
+        done
+
+    - name: Run Trivy vulnerability scanner
+      if: steps.docker-check.outputs.has_docker_files == 'true'
+      run: |
+        echo "Running Trivy vulnerability scanner..."
+
+        # Install Trivy
+        sudo apt-get update
+        sudo apt-get install wget apt-transport-https gnupg lsb-release
+        wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | sudo apt-key add -
+        echo "deb https://aquasecurity.github.io/trivy-repo/deb $(lsb_release -sc) main" | sudo tee -a /etc/apt/sources.list.d/trivy.list
+        sudo apt-get update
+        sudo apt-get install trivy
+
+        # Scan all images
+        mkdir -p trivy-results
+        for image in $(docker images --format "{{.Repository}}:{{.Tag}}" | grep temp-image); do
+          image_name=$(echo $image | tr ':' '_')
+          echo "Scanning $image..."
+          trivy image --format json --output trivy-results/${image_name}.json "$image"
+          trivy image --format table --output trivy-results/${image_name}.txt "$image"
+        done
+
+    - name: Run Docker Bench Security
+      if: steps.docker-check.outputs.has_docker_files == 'true'
+      run: |
+        echo "Running Docker Bench Security..."
+
+        # Run Docker Bench Security
+        docker run -it --net host --pid host --userns host --cap-add audit_control \
+          -e DOCKER_CONTENT_TRUST=$DOCKER_CONTENT_TRUST \
+          -v /etc:/etc:ro \
+          -v /usr/bin/containerd:/usr/bin/containerd:ro \
+          -v /usr/bin/runc:/usr/bin/runc:ro \
+          -v /usr/lib/systemd:/usr/lib/systemd:ro \
+          -v /var/lib:/var/lib:ro \
+          -v /var/run/docker.sock:/var/run/docker.sock:ro \
+          --label docker_bench_security \
+          docker/docker-bench-security -c -l json > docker-bench-results.json || echo "Docker bench completed"
+
+    - name: Upload container results
+      if: steps.docker-check.outputs.has_docker_files == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: container-security-results
+        path: |
+          trivy-results/
+          docker-bench-results.json
+        retention-days: 30
+
+  # Comprehensive Security Report
+  security-report:
+    name: Generate Security Report
+    runs-on: ubuntu-latest
+    needs: [sast-analysis, dependency-scanning, secrets-detection, container-security, security-validation]
+    if: always() && (needs.security-validation.outputs.create_report == 'true' || needs.security-validation.outputs.should_run_comprehensive == 'true')
+
+    steps:
+    - name: Download all security results
+      uses: actions/download-artifact@v4
+      with:
+        path: security-artifacts/
+        merge-multiple: true
+
+    - name: Generate comprehensive security report
+      run: |
+        echo "Generating comprehensive security report..."
+
+        cat > generate-report.py << 'EOF'
+        import json
+        import os
+        from datetime import datetime
+
+        def generate_security_report():
+            report = {
+                'report_metadata': {
+                    'generated_at': datetime.now().isoformat(),
+                    'scan_level': os.getenv('SECURITY_SCAN_LEVEL', 'comprehensive'),
+                    'repository': os.getenv('GITHUB_REPOSITORY', 'Unknown'),
+                    'commit': os.getenv('GITHUB_SHA', 'Unknown'),
+                    'branch': os.getenv('GITHUB_REF_NAME', 'Unknown')
+                },
+                'summary': {
+                    'total_issues': 0,
+                    'critical_issues': 0,
+                    'high_issues': 0,
+                    'medium_issues': 0,
+                    'low_issues': 0,
+                    'scan_categories': []
+                },
+                'categories': {}
+            }
+
+            # Analyze SAST results
+            if os.path.exists('security-scan.json'):
+                with open('security-scan.json', 'r') as f:
+                    sast_data = json.load(f)
+
+                sast_issues = []
+                if isinstance(sast_data, dict) and 'issues' in sast_data:
+                    sast_issues = sast_data['issues']
+                elif isinstance(sast_data, list):
+                    sast_issues = sast_data
+
+                critical_count = sum(1 for issue in sast_issues if issue.get('severity') == 'critical')
+                high_count = sum(1 for issue in sast_issues if issue.get('severity') == 'high')
+
+                report['categories']['static_analysis'] = {
+                    'total_issues': len(sast_issues),
+                    'critical_issues': critical_count,
+                    'high_issues': high_count,
+                    'medium_issues': sum(1 for issue in sast_issues if issue.get('severity') == 'medium'),
+                    'low_issues': sum(1 for issue in sast_issues if issue.get('severity') == 'low'),
+                    'tools_used': ['SecurityCodeScan', 'CodeQL', 'Custom Security Patterns']
+                }
+                report['summary']['scan_categories'].append('Static Analysis')
+
+            # Analyze dependency results
+            if os.path.exists('dependency-analysis.json'):
+                with open('dependency-analysis.json', 'r') as f:
+                    dep_data = json.load(f)
+
+                report['categories']['dependencies'] = {
+                    'total_packages': dep_data.get('total_packages', 0),
+                    'vulnerable_packages_known': dep_data.get('vulnerable_packages_known', 0),
+                    'vulnerable_packages_list': dep_data.get('vulnerable_packages_list', []),
+                    'tools_used': ['NuGet Audit', 'OWASP Dependency Check', 'Snyk']
+                }
+                report['summary']['scan_categories'].append('Dependencies')
+
+            # Analyze secrets results
+            if os.path.exists('secrets-analysis.json'):
+                with open('secrets-analysis.json', 'r') as f:
+                    secrets_data = json.load(f)
+
+                report['categories']['secrets'] = {
+                    'total_secrets': secrets_data.get('total_secrets', 0),
+                    'high_severity_secrets': secrets_data.get('high_severity_secrets', 0),
+                    'sources': secrets_data.get('sources', {}),
+                    'secrets_by_type': secrets_data.get('secrets_by_type', {}),
+                    'tools_used': ['TruffleHog', 'Gitleaks', 'GitGuardian', 'Custom Scanner']
+                }
+                report['summary']['scan_categories'].append('Secrets Detection')
+
+            # Analyze container security
+            if os.path.exists('trivy-results'):
+                container_issues = []
+                for file in os.listdir('trivy-results'):
+                    if file.endswith('.json'):
+                        with open(os.path.join('trivy-results', file), 'r') as f:
+                            trivy_data = json.load(f)
+                            container_issues.extend(trivy_data.get('Results', []))
+
+                # Count vulnerabilities by severity
+                vuln_counts = {'CRITICAL': 0, 'HIGH': 0, 'MEDIUM': 0, 'LOW': 0}
+                for result in container_issues:
+                    for vuln in result.get('Vulnerabilities', []):
+                        severity = vuln.get('Severity', 'UNKNOWN')
+                        if severity in vuln_counts:
+                            vuln_counts[severity] += 1
+
+                report['categories']['container_security'] = {
+                    'total_vulnerabilities': sum(vuln_counts.values()),
+                    'critical_vulnerabilities': vuln_counts['CRITICAL'],
+                    'high_vulnerabilities': vuln_counts['HIGH'],
+                    'medium_vulnerabilities': vuln_counts['MEDIUM'],
+                    'low_vulnerabilities': vuln_counts['LOW'],
+                    'tools_used': ['Trivy', 'Docker Bench Security']
+                }
+                report['summary']['scan_categories'].append('Container Security')
+
+            # Calculate totals
+            for category in report['categories'].values():
+                if 'critical_issues' in category:
+                    report['summary']['critical_issues'] += category['critical_issues']
+                if 'high_issues' in category:
+                    report['summary']['high_issues'] += category['high_issues']
+                if 'medium_issues' in category:
+                    report['summary']['medium_issues'] += category['medium_issues']
+                if 'low_issues' in category:
+                    report['summary']['low_issues'] += category['low_issues']
+                if 'total_issues' in category:
+                    report['summary']['total_issues'] += category['total_issues']
+                elif 'total_secrets' in category:
+                    report['summary']['total_issues'] += category['total_secrets']
+                elif 'total_vulnerabilities' in category:
+                    report['summary']['total_issues'] += category['total_vulnerabilities']
+
+            # Generate recommendations
+            report['recommendations'] = []
+
+            if report['summary']['critical_issues'] > 0:
+                report['recommendations'].append("URGENT: Address critical security issues immediately")
+
+            if report['summary']['high_issues'] > 5:
+                report['recommendations'].append("HIGH PRIORITY: Review and fix high-severity security issues")
+
+            if report['categories'].get('secrets', {}).get('total_secrets', 0) > 0:
+                report['recommendations'].append("Remove detected secrets from codebase and rotate exposed credentials")
+
+            if report['categories'].get('dependencies', {}).get('vulnerable_packages_known', 0) > 0:
+                report['recommendations'].append("Update vulnerable dependencies to secure versions")
+
+            # Overall security score
+            total_issues = report['summary']['total_issues']
+            critical_high = report['summary']['critical_issues'] + report['summary']['high_issues']
+
+            if critical_high == 0:
+                if total_issues == 0:
+                    security_score = 'A'  # Excellent
+                elif total_issues <= 5:
+                    security_score = 'B'  # Good
+                else:
+                    security_score = 'C'  # Fair
+            elif critical_high <= 3:
+                security_score = 'D'  # Poor
+            else:
+                security_score = 'F'  # Critical
+
+            report['security_score'] = security_score
+
+            # Save report
+            with open('comprehensive-security-report.json', 'w') as f:
+                json.dump(report, f, indent=2)
+
+            return report
+
+        if __name__ == "__main__":
+            report = generate_security_report()
+            print(f"Security report generated with score: {report['security_score']}")
+            print(f"Total issues: {report['summary']['total_issues']}")
+            print(f"Critical: {report['summary']['critical_issues']}, High: {report['summary']['high_issues']}")
+        EOF
+
+        python3 generate-report.py
+
+    - name: Generate markdown report
+      run: |
+        python3 -c "
+        import json
+        from datetime import datetime
+
+        with open('comprehensive-security-report.json', 'r') as f:
+            report = json.load(f)
+
+        markdown = f'''# SharpQLite Security Report
+
+**Generated:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S UTC')}
+**Repository:** {report['report_metadata']['repository']}
+**Commit:** {report['report_metadata']['commit'][:8]}
+**Branch:** {report['report_metadata']['branch']}
+**Scan Level:** {report['report_metadata']['scan_level'].title()}
+
+## 🎯 Security Score: {report['security_score']}
+
+## 📊 Executive Summary
+
+| Metric | Count |
+|--------|-------|
+| Total Issues | {report['summary']['total_issues']} |
+| Critical | {report['summary']['critical_issues']} |
+| High | {report['summary']['high_issues']} |
+| Medium | {report['summary']['medium_issues']} |
+| Low | {report['summary']['low_issues']} |
+
+## 🔍 Scan Categories
+
+'''
+
+        for category_name, category_data in report['categories'].items():
+            category_title = category_name.replace('_', ' ').title()
+            markdown += f'### {category_title}\n\n'
+
+            if 'total_issues' in category_data:
+                markdown += f'- **Total Issues:** {category_data[\"total_issues\"]}\n'
+            if 'total_secrets' in category_data:
+                markdown += f'- **Total Secrets:** {category_data[\"total_secrets\"]}\n'
+            if 'total_vulnerabilities' in category_data:
+                markdown += f'- **Total Vulnerabilities:** {category_data[\"total_vulnerabilities\"]}\n'
+
+            if 'critical_issues' in category_data:
+                markdown += f'- **Critical:** {category_data[\"critical_issues\"]}\n'
+            if 'high_issues' in category_data:
+                markdown += f'- **High:** {category_data[\"high_issues\"]}\n'
+            if 'medium_issues' in category_data:
+                markdown += f'- **Medium:** {category_data[\"medium_issues\"]}\n'
+            if 'low_issues' in category_data:
+                markdown += f'- **Low:** {category_data[\"low_issues\"]}\n'
+
+            if 'tools_used' in category_data:
+                markdown += f'- **Tools Used:** {', '.join(category_data[\"tools_used\"])}\n'
+
+            markdown += '\n'
+
+        markdown += '## 🚨 Recommendations\n\n'
+        for i, rec in enumerate(report['recommendations'], 1):
+            markdown += f'{i}. {rec}\n'
+
+        markdown += f'''
+
+## 📈 Next Steps
+
+1. **Immediate Actions (Critical Issues):** Address all critical security findings within 24 hours
+2. **Short-term (High Priority):** Resolve high-severity issues within 1 week
+3. **Medium-term (Medium Priority):** Address medium-severity issues in the next release cycle
+4. **Long-term (Low Priority):** Plan fixes for low-severity issues in future releases
+
+## 🔐 Security Best Practices
+
+- Regular security scanning (at least weekly)
+- Keep dependencies up to date
+- Use secrets management tools
+- Implement security code reviews
+- Regular security training for development team
+
+---
+
+*This report was generated automatically as part of the SharpQLite security pipeline.*
+'''
+
+        with open('security-report.md', 'w') as f:
+            f.write(markdown)
+        "
+
+    - name: Upload comprehensive security report
+      uses: actions/upload-artifact@v4
+      with:
+        name: comprehensive-security-report
+        path: |
+          comprehensive-security-report.json
+          security-report.md
+        retention-days: 90
+
+    - name: Security status check
+      run: |
+        echo "Performing final security validation..."
+
+        # Read the security report
+        if [ -f "comprehensive-security-report.json" ]; then
+          CRITICAL_ISSUES=$(python3 -c "import json; print(json.load(open('comprehensive-security-report.json'))['summary']['critical_issues'])")
+          HIGH_ISSUES=$(python3 -c "import json; print(json.load(open('comprehensive-security-report.json'))['summary']['high_issues'])")
+          SECRETS_FOUND=$(python3 -c "import json; print(json.load(open('comprehensive-security-report.json'))['categories'].get('secrets', {}).get('total_secrets', 0))")
+
+          echo "Security validation results:"
+          echo "  Critical Issues: $CRITICAL_ISSUES"
+          echo "  High Issues: $HIGH_ISSUES"
+          echo "  Secrets Found: $SECRETS_FOUND"
+
+          # Determine if build should fail
+          if [ "$CRITICAL_ISSUES" -gt 0 ]; then
+            echo "❌ SECURITY GATE FAILED: Critical security issues detected"
+            echo "Immediate action required!"
+            exit 1
+          elif [ "$HIGH_ISSUES" -gt 10 ]; then
+            echo "⚠️ SECURITY WARNING: High number of security issues detected"
+            echo "Review recommended before release"
+          elif [ "$SECRETS_FOUND" -gt 0 ]; then
+            echo "❌ SECURITY GATE FAILED: Secrets detected in codebase"
+            echo "Remove all secrets before proceeding"
+            exit 1
+          else
+            echo "✅ Security validation passed"
+          fi
+        else
+          echo "❌ Security report not found"
+          exit 1
+        fi
+
+    - name: Security comment on PR
+      if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+
+            if (fs.existsSync('security-report.md')) {
+              const report = fs.readFileSync('security-report.md', 'utf8');
+
+              github.rest.issues.createComment({
+                issue_number: context.issue.number,
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                body: `## 🔒 Security Scan Results\n\n${report}`
+              });
+            }
+
+  # Security Summary
+  security-summary:
+    name: Security Scan Summary
+    runs-on: ubuntu-latest
+    needs: [sast-analysis, dependency-scanning, secrets-detection, container-security, security-report]
+    if: always()
+
+    steps:
+    - name: Security Summary
+      run: |
+        echo "## 🔒 Security Scan Summary" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "**Scan Level:** ${{ needs.security-validation.outputs.scan_level }}" >> $GITHUB_STEP_SUMMARY
+        echo "**Status:** ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+
+        # Add summary based on results
+        echo "### Scan Categories Completed:" >> $GITHUB_STEP_SUMMARY
+        echo "- ✅ Static Application Security Testing (SAST)" >> $GITHUB_STEP_SUMMARY
+        echo "- ✅ Dependency Vulnerability Scanning" >> $GITHUB_STEP_SUMMARY
+        echo "- ✅ Secrets Detection" >> $GITHUB_STEP_SUMMARY
+        echo "- ${{ needs.container-security.result == 'success' && '✅' || '⏭️' }} Container Security Analysis" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+
+        echo "### Security Status:" >> $GITHUB_STEP_SUMMARY
+        if [[ "${{ needs.sast-analysis.result }}" == "failure" || "${{ needs.secrets-detection.result }}" == "failure" ]]; then
+          echo "🚨 **CRITICAL ISSUES DETECTED** - Review required before merge" >> $GITHUB_STEP_SUMMARY
+        elif [[ "${{ needs.dependency-scanning.result }}" == "failure" ]]; then
+          echo "⚠️ **SECURITY WARNINGS** - Review dependencies" >> $GITHUB_STEP_SUMMARY
+        else
+          echo "✅ **SECURITY CHECKS PASSED** - No critical issues detected" >> $GITHUB_STEP_SUMMARY
+        fi
+        echo "" >> $GITHUB_STEP_SUMMARY
+
+        echo "### Recommendations:" >> $GITHUB_STEP_SUMMARY
+        echo "- Review detailed security report in artifacts" >> $GITHUB_STEP_SUMMARY
+        echo "- Address any critical findings immediately" >> $GITHUB_STEP_SUMMARY
+        echo "- Schedule regular security scans" >> $GITHUB_STEP_SUMMARY
+        echo "- Keep dependencies updated" >> $GITHUB_STEP_SUMMARY
+
+    - name: Notify security status
+      run: |
+        if [[ "${{ job.status }}" == "success" ]]; then
+          echo "🔒 SharpQLite security scan completed successfully"
+          echo "All security gates passed"
+        else
+          echo "🚨 SharpQLite security scan failed"
+          echo "Review security findings and address issues"
+          exit 1
+        fi

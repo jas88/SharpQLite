@@ -1,0 +1,101 @@
+﻿<Project>
+  <PropertyGroup>
+    <!-- Target Frameworks -->
+    <TargetFrameworks>net8.0;netstandard2.1</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <WarningsAsErrors />
+    <WarningsNotAsErrors>CS1591;CS0618;CS0612</WarningsNotAsErrors>
+
+    <!-- Package Information -->
+    <Company>SharpQLite</Company>
+    <Product>SharpQLite</Product>
+    <Copyright>Copyright © SharpQLite Contributors</Copyright>
+    <RepositoryUrl>https://github.com/jas88/SharpQLite</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageProjectUrl>https://github.com/jas88/SharpQLite</PackageProjectUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+    <PackageTags>sqlite;database;embedded;sqlite3;csharp;dotnet</PackageTags>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+
+    <!-- Version Configuration -->
+    <VersionPrefix Condition="'$(VersionPrefix)' == ''">3.51.0</VersionPrefix>
+    <VersionSuffix Condition="'$(Configuration)' == 'Debug' and '$(VersionSuffix)' == ''">preview</VersionSuffix>
+    <AssemblyVersion>$(VersionPrefix).0</AssemblyVersion>
+    <FileVersion>$(VersionPrefix).0</FileVersion>
+
+    <!-- Build Configuration -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+
+    <!-- Performance Configuration -->
+    <Optimize Condition="'$(Configuration)' == 'Release'">true</Optimize>
+    <DebugType Condition="'$(Configuration)' == 'Release'">embedded</DebugType>
+    <DebugSymbols Condition="'$(Configuration)' == 'Release'">true</DebugSymbols>
+    <DefineConstants Condition="'$(Configuration)' == 'Debug'">DEBUG;TRACE</DefineConstants>
+    <DefineConstants Condition="'$(Configuration)' == 'Release'">TRACE</DefineConstants>
+
+    <!-- Conditional Compilation Symbols -->
+    <DefineConstants>$(DefineConstants);SHARPQLITE</DefineConstants>
+    
+    <!-- Feature Flags matching SQLite's approach -->
+    <DefineConstants Condition="'$(EnableJson)' == 'true'">$(DefineConstants);SQLITE_ENABLE_JSON1</DefineConstants>
+    <DefineConstants Condition="'$(EnableFts)' == 'true'">$(DefineConstants);SQLITE_ENABLE_FTS3;SQLITE_ENABLE_FTS4;SQLITE_ENABLE_FTS5</DefineConstants>
+    <DefineConstants Condition="'$(EnableRtree)' == 'true'">$(DefineConstants);SQLITE_ENABLE_RTREE</DefineConstants>
+    <DefineConstants Condition="'$(EnableGeopoly)' == 'true'">$(DefineConstants);SQLITE_ENABLE_GEOPOLY</DefineConstants>
+    <DefineConstants Condition="'$(EnableSession)' == 'true'">$(DefineConstants);SQLITE_ENABLE_SESSION</DefineConstants>
+    <DefineConstants Condition="'$(EnableStat4)' == 'true'">$(DefineConstants);SQLITE_ENABLE_STAT4</DefineConstants>
+    <DefineConstants Condition="'$(EnableMath)' == 'true'">$(DefineConstants);SQLITE_ENABLE_MATH_FUNCTIONS</DefineConstants>
+    <DefineConstants Condition="'$(EnableUuid)' == 'true'">$(DefineConstants);SQLITE_ENABLE_UUID</DefineConstants>
+
+    <!-- Build-time Validation -->
+    <ApiCompatValidateAssemblies Condition="'$(Configuration)' == 'Release'">true</ApiCompatValidateAssemblies>
+    
+    <!-- Parallel Build Configuration -->
+    <BuildInParallel>true</BuildInParallel>
+    <MaxCpuCount Condition="'$(MaxCpuCount)' == ''">0</MaxCpuCount>
+
+    <!-- Native Library Configuration -->
+    <SharpQLiteNativePath Condition="'$(SharpQLiteNativePath)' == ''">$(MSBuildThisFileDirectory)native</SharpQLiteNativePath>
+    <SharpQLiteSourcePath Condition="'$(SharpQLiteSourcePath)' == ''">$(MSBuildThisFileDirectory)sqlite-src-3510000</SharpQLiteSourcePath>
+  </PropertyGroup>
+
+  <!-- Package References for all projects (excluding SourceGenerator) -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' != 'SharpQLite.SourceGenerator'">
+    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="1.1.1" PrivateAssets="All" />
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="3.3.4" PrivateAssets="All" />
+  </ItemGroup>
+
+  <!-- Source Generator Support -->
+  <ItemGroup>
+    <CompilerVisibleProperty Include="SharpQLiteNativePath" />
+    <CompilerVisibleProperty Include="SharpQLiteSourcePath" />
+    <CompilerVisibleProperty Include="EnableJson" />
+    <CompilerVisibleProperty Include="EnableFts" />
+    <CompilerVisibleProperty Include="EnableRtree" />
+    <CompilerVisibleProperty Include="EnableGeopoly" />
+    <CompilerVisibleProperty Include="EnableSession" />
+    <CompilerVisibleProperty Include="EnableStat4" />
+    <CompilerVisibleProperty Include="EnableMath" />
+    <CompilerVisibleProperty Include="EnableUuid" />
+  </ItemGroup>
+
+  <!-- Global using statements -->
+  <ItemGroup>
+    <Using Include="System" />
+    <Using Include="System.Collections.Generic" />
+    <Using Include="System.Linq" />
+    <Using Include="System.Threading.Tasks" />
+  </ItemGroup>
+</Project>
